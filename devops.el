@@ -78,6 +78,9 @@
 ;; For packages that build on it:
 ;;
 ;; - `devops-resolving-target'  (TAG . REF) while a dynamic target resolves
+;; - `devops-tangle-at'         tangle a heading, noninteractively
+;; - `devops-tangle-plan'       what a tangle would write, running nothing
+;; - `devops-command-functions' called after each tangle and drift check
 ;;
 ;; Please report issues at
 ;; https://github.com/kpassapk/devops.el/issues
@@ -226,14 +229,20 @@ value."
         (devops--target-from-ref tag ref)
       target)))
 
-(defun devops-heading-targets ()
+(defun devops-heading-targets (&optional literal)
   "Return list of (TAG . TARGET) for all matching tags on current heading.
 Searches heading's tags against all #+TARGET keywords.  Never prompts;
-`devops--heading-target' is the one that asks the user to choose."
+`devops--heading-target' is the one that asks the user to choose.
+
+With LITERAL non-nil, a TARGET that references a block is returned as
+written, `<<NAME()>>', instead of running the block to resolve it."
   (let ((tags (org-get-tags nil nil)))
     (delq nil
           (mapcar (lambda (tag)
-                    (when-let* ((target (devops--resolve-target-for-tag tag)))
+                    (when-let* ((target
+                                 (if literal
+                                     (cdr (assoc tag (devops-target-tag-alist)))
+                                   (devops--resolve-target-for-tag tag))))
                       (cons tag target)))
                   tags))))
 
@@ -494,15 +503,18 @@ the run, with the session it gets bound to `devops-block-session'."
 ;;; Command hook
 
 (defvar devops-command-functions nil
-  "Functions called after `devops-tangle' or `devops-drift' runs.
+  "Functions called after a tangle or a drift check runs.
+That is `devops-tangle' or `devops-drift', or one of their
+noninteractive forms: `devops-tangle-at', `devops-tangle-headline',
+`devops-tangle-custom-id', `devops-tangle-all', and the same for drift.
 Each is called with EVENT, \"tangle\" or \"drift\"; ALL, the command's
-prefix argument; VALUE, what it computed; and ERROR, the error it
-signaled, or nil.  VALUE is nil after an error.  For \"tangle\" it is a
-list of (TAG TARGET N), N the number of files tangled to TARGET, as
-`devops-tangle-headline' returns it.  For \"drift\" it is one alist per
-file, as `devops-drift-all' returns it.  They run in the command's
-buffer, with point where it ran.  After an ERROR the command signals it
-again.")
+prefix argument, t for the -all forms; VALUE, what it computed; and
+ERROR, the error it signaled, or nil.  VALUE is nil after an error.  For
+\"tangle\" it is a list of (TAG TARGET N), N the number of files tangled
+to TARGET, as `devops-tangle-headline' returns it.  For \"drift\" it is
+one alist per file, as `devops-drift-all' returns it.  They run in the
+command's buffer, with point on the heading it ran on.  After an ERROR
+the command signals it again.")
 
 (defun devops--run-command (event all fn &optional public)
   "Call FN, the work of command EVENT, then `devops-command-functions'.
@@ -688,24 +700,30 @@ target is off for tangling exactly as it is for execution."
       file
     (devops--join-target target path)))
 
+(defun devops--expand-target (source-buf target)
+  "Return TARGET, a directory or TRAMP prefix, as SOURCE-BUF reads it.
+A local directory is expanded against SOURCE-BUF's `default-directory'."
+  (if (tramp-tramp-file-p target)
+      target
+    (expand-file-name
+     target (buffer-local-value 'default-directory source-buf))))
+
 (defun devops--tangle-heading (source-buf heading-pos target)
   "Tangle subtree at HEADING-POS from SOURCE-BUF to TARGET.
 Return the number of files tangled, or nil."
-  (let* ((target (if (tramp-tramp-file-p target)
-                     target
-                   (expand-file-name
-                    target (buffer-local-value 'default-directory source-buf))))
+  (let* ((target (devops--expand-target source-buf target))
          (files (devops--tangle-subtree
                  source-buf heading-pos
                  (lambda (path params file)
                    (devops--tangle-destination target path params file)))))
     (when files (length files))))
 
-(defun devops--tangle-spec (&optional arg)
+(defun devops--tangle-spec (&optional arg literal)
   "Return a tangle plan for the current buffer.
 Each entry is a plist (:tag TAG :target TARGET :heading-pos POS).
 
-With prefix ARG non-nil, include all target-tagged headings."
+With prefix ARG non-nil, include all target-tagged headings.  LITERAL
+is as in `devops-heading-targets'."
   (if arg
       (let (specs)
         (org-map-entries
@@ -715,13 +733,13 @@ With prefix ARG non-nil, include all target-tagged headings."
                                                    (org-get-tags)))))
                            (seq-remove (lambda (pair)
                                          (member (car pair) parent-tags))
-                                       (devops-heading-targets))))
+                                       (devops-heading-targets literal))))
              (push (list :tag (car pair)
                          :target (cdr pair)
                          :heading-pos (point))
                    specs))))
         (nreverse specs))
-    (let ((pairs (devops-heading-targets)))
+    (let ((pairs (devops-heading-targets literal)))
       (unless pairs
         (user-error "No #+TARGET match for tags on current heading"))
       (let ((pos (save-excursion (org-back-to-heading t) (point))))
@@ -779,44 +797,117 @@ target tags."
                (devops--tangle-spec-execute
                 (current-buffer) (devops--tangle-spec arg)))))))
 
+(defun devops-tangle-at (source-buf pos)
+  "Tangle the heading at POS in SOURCE-BUF, noninteractively.
+Tangle it exactly as `devops-tangle' would with point at POS, and run
+`devops-command-functions' as it does.  Return a list of (TAG TARGET N)
+results.  SOURCE-BUF must be an `org-mode' buffer."
+  (with-current-buffer source-buf
+    (save-excursion
+      (goto-char pos)
+      (devops--run-command
+       "tangle" nil
+       (lambda ()
+         (devops--tangle-spec-execute source-buf (devops--tangle-spec nil)))))))
+
 (defun devops-tangle-headline (source-buf headline)
   "Tangle the subtree titled HEADLINE in SOURCE-BUF, noninteractively.
 Locate HEADLINE with `org-find-exact-headline-in-buffer', then tangle it
-exactly as `devops-tangle' would with point on that heading.  Return a list
-of (TAG TARGET N) results.  SOURCE-BUF must be an `org-mode' buffer.
+as `devops-tangle-at' does.  Return a list of (TAG TARGET N) results.
+SOURCE-BUF must be an `org-mode' buffer.
 
 Surrounding whitespace in HEADLINE is ignored, so a selector taken straight
 from a `:results output' block (which carries a trailing newline) still
 matches."
   (with-current-buffer source-buf
-    (save-excursion
-      (let ((pos (org-find-exact-headline-in-buffer (string-trim headline) nil t)))
-        (unless pos (error "No heading titled %S" headline))
-        (goto-char pos)
-        (devops--tangle-spec-execute source-buf (devops--tangle-spec nil))))))
+    (let ((pos (org-find-exact-headline-in-buffer (string-trim headline) nil t)))
+      (unless pos (error "No heading titled %S" headline))
+      (devops-tangle-at source-buf pos))))
 
 (defun devops-tangle-custom-id (source-buf custom-id)
   "Tangle the subtree whose CUSTOM_ID property is CUSTOM-ID, in SOURCE-BUF.
-Locate it with `org-find-property', then tangle it exactly as
-`devops-tangle' would with point on that heading.  Return a list of (TAG
-TARGET N) results.  SOURCE-BUF must be an `org-mode' buffer.
+Locate it with `org-find-property', then tangle it as `devops-tangle-at'
+does.  Return a list of (TAG TARGET N) results.  SOURCE-BUF must be an
+`org-mode' buffer.
 
 Surrounding whitespace in CUSTOM-ID is ignored, so a selector taken straight
 from a `:results output' block (which carries a trailing newline) still
 matches."
   (with-current-buffer source-buf
-    (save-excursion
-      (let ((pos (org-find-property "CUSTOM_ID" (string-trim custom-id))))
-        (unless pos (error "No heading with CUSTOM_ID %S" custom-id))
-        (goto-char pos)
-        (devops--tangle-spec-execute source-buf (devops--tangle-spec nil))))))
+    (let ((pos (org-find-property "CUSTOM_ID" (string-trim custom-id))))
+      (unless pos (error "No heading with CUSTOM_ID %S" custom-id))
+      (devops-tangle-at source-buf pos))))
 
 (defun devops-tangle-all (source-buf)
   "Tangle every target-tagged heading in SOURCE-BUF, noninteractively.
 Return a list of (TAG TARGET N) results, like `devops-tangle' with a prefix
-argument.  SOURCE-BUF must be an `org-mode' buffer."
+argument, and run `devops-command-functions' as it does.  SOURCE-BUF must
+be an `org-mode' buffer."
   (with-current-buffer source-buf
-    (devops--tangle-spec-execute source-buf (devops--tangle-spec t))))
+    (devops--run-command
+     "tangle" t
+     (lambda ()
+       (devops--tangle-spec-execute source-buf (devops--tangle-spec t))))))
+
+(defun devops--tangle-plan-heading (source-buf heading-pos tag target)
+  "Return the plan entries for tangling HEADING-POS in SOURCE-BUF to TARGET.
+TAG is TARGET's tag.  The blocks are those `org-babel-tangle-collect-blocks'
+collects in the subtree, read with `no-eval'.  TARGET is left as written
+when it references a block, and the entries then have no :file."
+  (let* ((ref (devops-target-ref target))
+         (target (if ref target (devops--expand-target source-buf target)))
+         ;; Not `org-base-buffer-file-name', which Org 9.7 lacks.
+         (buffer-fn (or (buffer-file-name (buffer-base-buffer))
+                        (expand-file-name (buffer-name))))
+         (entries nil))
+    (org-with-wide-buffer
+     (goto-char heading-pos)
+     (org-narrow-to-subtree)
+     (org-babel-map-src-blocks nil
+       (unless (or (org-in-commented-heading-p)
+                   (org-in-archived-heading-p))
+         (let* ((info (org-babel-get-src-block-info 'no-eval))
+                (lang (nth 0 info))
+                (params (nth 2 info))
+                (path (cdr (assq :tangle params))))
+           (unless (or (string= path "no")
+                       (and (not lang) (string= path "yes")))
+             (push (list (cons :tag tag)
+                         (cons :target target)
+                         (cons :heading (org-get-heading t t t t))
+                         (cons :path path)
+                         (cons :file
+                               (unless ref
+                                 (devops--tangle-destination
+                                  target path params
+                                  ;; Expanding a TRAMP path may connect
+                                  ;; to resolve its `~'; it names its
+                                  ;; file already.
+                                  (if (tramp-tramp-file-p path)
+                                      path
+                                    (org-babel-effective-tangled-filename
+                                     buffer-fn lang path))))))
+                   entries))))))
+    (nreverse entries)))
+
+(defun devops-tangle-plan (source-buf &optional pos)
+  "Return what tangling the heading at POS in SOURCE-BUF would write.
+With POS nil, cover every target-tagged heading, as `devops-tangle-all'
+does.  Return one alist per block and target, keyed :tag :target
+:heading :path :file: the target's tag and its target, the block's
+heading, its :tangle path, and the file it lands in on that target.
+
+Nothing runs: header arguments are read with `no-eval', no noweb
+reference is expanded, and a target that references a block is not
+resolved; its entries carry the target as written and a nil :file."
+  (with-current-buffer source-buf
+    (save-excursion
+      (when pos (goto-char pos))
+      (mapcan (lambda (entry)
+                (devops--tangle-plan-heading
+                 source-buf (plist-get entry :heading-pos)
+                 (plist-get entry :tag) (plist-get entry :target)))
+              (devops--tangle-spec (null pos) t)))))
 
 (defun devops--tangle-paths ()
   "Return a list of file paths expanded with each target.

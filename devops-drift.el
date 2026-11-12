@@ -29,9 +29,9 @@
 ;;
 ;; `devops-drift' shows the result in a *Drift Report* buffer; see
 ;; `devops-drift-report-mode' for its keys.  `devops-drift-all',
-;; `devops-drift-headline' and `devops-drift-custom-id' run the same
-;; check noninteractively and return the result as data, so a check can
-;; live in a source block of the org file that documents it.
+;; `devops-drift-at', `devops-drift-headline' and `devops-drift-custom-id'
+;; run the same check noninteractively and return the result as data, so
+;; a check can live in a source block of the org file that documents it.
 ;;
 ;; Each checked block also gets one status dot per target appended to
 ;; its #+begin_src line, so a file can be scanned for drift at a glance.
@@ -248,43 +248,54 @@ still there, so the return value stands on its own afterwards."
 SOURCE is an org buffer or a file name.  Return one alist per tangled
 file, keyed :status :tag :path :remote :target :detail :diff, where
 :status is `:same', `:drift', `:missing' or `:error', and :diff holds a
-unified diff for a drifting file and nil otherwise."
+unified diff for a drifting file and nil otherwise.  Run
+`devops-command-functions' as `devops-drift' does."
   (let ((buf (devops-drift--source-buffer source)))
     (with-current-buffer buf
       (save-excursion
-        (devops-drift--entries buf t)))))
+        (devops--run-command "drift" t
+                             (lambda () (devops-drift--entries buf t)))))))
+
+(defun devops-drift-at (source pos)
+  "Drift-check the heading at POS in SOURCE, noninteractively.
+Check it exactly as `devops-drift' would with point at POS, and run
+`devops-command-functions' as it does.  SOURCE is an org buffer or a
+file name.  Return entry alists as `devops-drift-all' does."
+  (let ((buf (devops-drift--source-buffer source)))
+    (with-current-buffer buf
+      (save-excursion
+        (goto-char pos)
+        (devops--run-command "drift" nil
+                             (lambda () (devops-drift--entries buf)))))))
 
 (defun devops-drift-headline (source headline)
   "Drift-check the subtree titled HEADLINE in SOURCE, noninteractively.
 Locate HEADLINE with `org-find-exact-headline-in-buffer', then check it
-exactly as `devops-drift' would with point on that heading.  Return entry
-alists as `devops-drift-all' does.
+as `devops-drift-at' does.  Return entry alists as `devops-drift-all'
+does.
 
 Surrounding whitespace in HEADLINE is ignored, so a selector taken
 straight from a `:results output' block (which carries a trailing
 newline) still matches."
   (let ((buf (devops-drift--source-buffer source)))
     (with-current-buffer buf
-      (save-excursion
-        (let ((pos (org-find-exact-headline-in-buffer (string-trim headline) nil t)))
-          (unless pos (error "No heading titled %S" headline))
-          (goto-char pos)
-          (devops-drift--entries buf))))))
+      (let ((pos (org-find-exact-headline-in-buffer (string-trim headline) nil t)))
+        (unless pos (error "No heading titled %S" headline))
+        (devops-drift-at buf pos)))))
 
 (defun devops-drift-custom-id (source custom-id)
   "Drift-check the subtree whose CUSTOM_ID property is CUSTOM-ID, in SOURCE.
-Locate it with `org-find-property'.  Unlike `devops-drift-headline', the
-selector survives title edits and is unambiguous when several headings
-share a title.  Return entry alists as `devops-drift-all' does.
+Locate it with `org-find-property', then check it as `devops-drift-at'
+does.  Unlike `devops-drift-headline', the selector survives title edits
+and is unambiguous when several headings share a title.  Return entry
+alists as `devops-drift-all' does.
 
 Surrounding whitespace in CUSTOM-ID is ignored."
   (let ((buf (devops-drift--source-buffer source)))
     (with-current-buffer buf
-      (save-excursion
-        (let ((pos (org-find-property "CUSTOM_ID" (string-trim custom-id))))
-          (unless pos (error "No heading with CUSTOM_ID %S" custom-id))
-          (goto-char pos)
-          (devops-drift--entries buf))))))
+      (let ((pos (org-find-property "CUSTOM_ID" (string-trim custom-id))))
+        (unless pos (error "No heading with CUSTOM_ID %S" custom-id))
+        (devops-drift-at buf pos)))))
 
 (defun devops-drift-ok-p (entries)
   "Non-nil when every entry in ENTRIES is in sync.

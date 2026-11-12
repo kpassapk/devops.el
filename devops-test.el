@@ -833,6 +833,194 @@ Each call is (EVENT ALL VALUE ERROR), oldest first."
                          '(:missing)))
           (should-not err))))))
 
+;;; Noninteractive commands, at a position
+
+(ert-deftest devops-tangle-at-test ()
+  "Tangle the heading at a position, which may be inside it."
+  (devops-test--with-local-target target
+    (devops-test--with-org
+        (format (concat "#+TARGET: %s (local)\n\n"
+                        "* Deploy\t\t:local:\n\n"
+                        "#+begin_src txt :tangle out.txt\nhi\n#+end_src\n\n"
+                        "* Other\t\t:local:\n\n"
+                        "#+begin_src txt :tangle other.txt\nho\n#+end_src\n")
+                target)
+      (let ((pos (save-excursion
+                   (goto-char (point-min))
+                   (search-forward "#+begin_src")
+                   (point)))
+            (here (point)))
+        (should (equal (devops-tangle-at (current-buffer) pos)
+                       (list (list "local" target 1))))
+        (should (= (point) here))
+        (should (file-exists-p (concat target "out.txt")))
+        (should-not (file-exists-p (concat target "other.txt")))))))
+
+(ert-deftest devops-tangle-at-no-target-test ()
+  "A heading with no target is an error, as for `devops-tangle'."
+  (devops-test--with-org "* Deploy\n"
+    (should-error (devops-tangle-at (current-buffer) (point-min))
+                  :type 'user-error)))
+
+(defmacro devops-test--with-command-headings (calls-var &rest body)
+  "Run BODY with CALLS-VAR collecting `devops-command-functions' calls.
+Each call is (EVENT ALL HEADING VALUE ERROR), HEADING the title of the
+heading point was on when the functions ran, or nil before the first."
+  (declare (indent 1))
+  `(let* ((,calls-var nil)
+          (devops-command-functions
+           (list (lambda (event all value err)
+                   (let ((heading (save-excursion
+                                    (and (ignore-errors (org-back-to-heading t))
+                                         (org-get-heading t t t t)))))
+                     (setq ,calls-var
+                           (append ,calls-var
+                                   (list (list event all heading value err)))))))))
+     ,@body))
+
+(ert-deftest devops-command-functions-noninteractive-tangle-test ()
+  "The noninteractive tangles run `devops-command-functions' too.
+Each runs them with point on the heading it tangled, so a logger reads
+the heading the way it does after `devops-tangle'."
+  (devops-test--with-local-target target
+    (devops-test--with-org
+        (format (concat "#+TARGET: %s (local)\n\n"
+                        "* One\t\t:local:\n"
+                        ":PROPERTIES:\n:CUSTOM_ID: one\n:END:\n\n"
+                        "#+begin_src txt :tangle a.txt\nA\n#+end_src\n\n"
+                        "* Two\t\t:local:\n\n"
+                        "#+begin_src txt :tangle b.txt\nB\n#+end_src\n")
+                target)
+      (let ((one `(("local" ,target 1)))
+            (buf (current-buffer)))
+        (devops-test--with-command-headings calls
+          (devops-tangle-at buf (point-max))
+          (devops-tangle-headline buf "One")
+          (devops-tangle-custom-id buf "one")
+          (devops-tangle-all buf)
+          (should (equal (butlast calls)
+                         `(("tangle" nil "Two" ,one nil)
+                           ("tangle" nil "One" ,one nil)
+                           ("tangle" nil "One" ,one nil))))
+          (pcase-let ((`(,event ,all ,_heading ,value ,err) (car (last calls))))
+            (should (equal event "tangle"))
+            (should (eq all t))
+            (should (equal value `(("local" ,target 1) ("local" ,target 1))))
+            (should-not err)))))))
+
+(ert-deftest devops-command-functions-noninteractive-error-test ()
+  "A noninteractive tangle that fails passes its error, and signals it."
+  (devops-test--with-org "* Deploy\n"
+    (devops-test--with-command-calls calls
+      (should-error (devops-tangle-headline (current-buffer) "Deploy")
+                    :type 'user-error)
+      (should (equal (mapcar #'car calls) '("tangle")))
+      (should (eq (car (nth 3 (car calls))) 'user-error)))))
+
+(ert-deftest devops-tangle-plan-heading-test ()
+  "The plan for one heading lists each block it would tangle."
+  (devops-test--with-local-target target
+    (devops-test--with-org
+        (format (concat "#+TARGET: %s (local)\n\n"
+                        "* Deploy\t\t:local:\n\n"
+                        "#+begin_src txt :tangle etc/a.conf\nA\n#+end_src\n\n"
+                        "#+begin_src txt\nnot tangled\n#+end_src\n\n"
+                        "** Sub\n\n"
+                        "#+begin_src txt :tangle /opt/b.txt\nB\n#+end_src\n\n"
+                        "* Other\t\t:local:\n\n"
+                        "#+begin_src txt :tangle c.txt\nC\n#+end_src\n")
+                target)
+      (let ((pos (save-excursion
+                   (goto-char (point-min))
+                   (search-forward "Deploy"))))
+        (should (equal (devops-tangle-plan (current-buffer) pos)
+                       `(((:tag . "local") (:target . ,target)
+                          (:heading . "Deploy") (:path . "etc/a.conf")
+                          (:file . ,(concat target "etc/a.conf")))
+                         ((:tag . "local") (:target . ,target)
+                          (:heading . "Sub") (:path . "/opt/b.txt")
+                          (:file . "/opt/b.txt")))))))))
+
+(ert-deftest devops-tangle-plan-all-test ()
+  "With no position, the plan covers what `devops-tangle-all' tangles."
+  (devops-test--with-local-target t1
+    (devops-test--with-local-target t2
+      (devops-test--with-org
+          (format (concat "#+TARGET: %s (one)\n"
+                          "#+TARGET: %s (two)\n\n"
+                          "* Parent\t\t:one:\n"
+                          "#+begin_src txt :tangle a.txt\na\n#+end_src\n"
+                          "** Child\t\t:two:\n"
+                          "#+begin_src txt :tangle b.txt\nb\n#+end_src\n"
+                          "* Untagged\n"
+                          "#+begin_src txt :tangle c.txt\nc\n#+end_src\n")
+                  t1 t2)
+        (let ((plan (devops-tangle-plan (current-buffer))))
+          (should (equal (mapcar (lambda (e) (alist-get :file e)) plan)
+                         (list (concat t1 "a.txt") (concat t1 "b.txt")
+                               (concat t2 "b.txt"))))
+          (should (equal (mapcar (lambda (e) (alist-get :tag e)) plan)
+                         '("one" "one" "two")))
+          ;; A dry run and a tangle can't disagree.
+          (devops-tangle-all (current-buffer))
+          (dolist (entry plan)
+            (should (file-exists-p (alist-get :file entry)))))))))
+
+(ert-deftest devops-tangle-plan-org-destination-test ()
+  "Where a tangle keeps org's own file, so does the plan."
+  (devops-test--with-local-target target
+    (devops-test--with-org
+        (format (concat "#+TARGET: %s (local)\n\n"
+                        "* Deploy\t\t:local:\n\n"
+                        "#+begin_src sh :tangle yes\necho\n#+end_src\n\n"
+                        "#+begin_src txt :tangle here.txt :target nil\nx\n#+end_src\n\n"
+                        "#+begin_src txt :tangle /ssh:other:~/x.txt\nx\n#+end_src\n\n"
+                        "#+begin_src txt :tangle no\nx\n#+end_src\n\n"
+                        "* Skipped\t\t:local:\n\n"
+                        "** COMMENT Commented\n\n"
+                        "#+begin_src txt :tangle d.txt\nd\n#+end_src\n")
+                target)
+      (let ((buffer-file-name (expand-file-name "plan.org" target)))
+        (should (equal (mapcar (lambda (e) (alist-get :file e))
+                               (devops-tangle-plan (current-buffer)))
+                       (list (expand-file-name "plan.sh" target)
+                             (expand-file-name "here.txt" target)
+                             "/ssh:other:~/x.txt")))))))
+
+(defvar devops-test--plan-ran nil
+  "Set by the blocks of `devops-tangle-plan-runs-nothing-test' if they run.")
+
+(ert-deftest devops-tangle-plan-runs-nothing-test ()
+  "The plan runs no block: no header value, noweb or dynamic target."
+  (let ((devops-test--plan-ran nil)
+        (org-confirm-babel-evaluate nil))
+    (devops-test--with-org
+        (concat "#+TARGET: dyn <<where()>>\n\n"
+                "#+name: where\n"
+                "#+begin_src emacs-lisp\n"
+                "(setq devops-test--plan-ran t) \"/srv/x/\"\n"
+                "#+end_src\n\n"
+                "#+name: part\n"
+                "#+begin_src emacs-lisp\n"
+                "(setq devops-test--plan-ran t)\n"
+                "#+end_src\n\n"
+                "* Deploy\t\t:dyn:\n\n"
+                "#+begin_src txt :tangle a.txt :noweb yes "
+                ":var v=(setq devops-test--plan-ran t)\n"
+                "<<part()>>\n#+end_src\n")
+      (let ((plan (devops-tangle-plan (current-buffer) (point-max))))
+        (should-not devops-test--plan-ran)
+        (should (equal plan '(((:tag . "dyn") (:target . "<<where()>>")
+                               (:heading . "Deploy") (:path . "a.txt")
+                               (:file))))))
+      (should-not devops-test--plan-ran))))
+
+(ert-deftest devops-tangle-plan-no-target-test ()
+  "A heading with no target is an error, as for `devops-tangle'."
+  (devops-test--with-org "* Deploy\n"
+    (should-error (devops-tangle-plan (current-buffer) (point-min))
+                  :type 'user-error)))
+
 (ert-deftest devops-tangle-target-no-slash-test ()
   "A #+TARGET without a trailing slash still writes into that directory."
   (devops-test--with-local-target target
@@ -2107,6 +2295,39 @@ afterwards), in an org buffer visiting the formatted text."
     (devops-test--with-org (format devops-test--drift-org target)
       (should-error (devops-drift-headline (current-buffer) "Three"))
       (should-error (devops-drift-custom-id (current-buffer) "three")))))
+
+(ert-deftest devops-drift-at-test ()
+  "Drift-check the heading at a position, which may be inside it."
+  (devops-test--with-local-target target
+    (devops-test--with-org (format devops-test--drift-org target)
+      (let ((pos (save-excursion
+                   (goto-char (point-min))
+                   (search-forward "AAA")
+                   (point)))
+            (here (point)))
+        (let ((entries (devops-drift-at (current-buffer) pos)))
+          (should (= (point) here))
+          (should (= 1 (length entries)))
+          (should (equal (alist-get :path (car entries)) "a.txt"))
+          (should (eq (alist-get :status (car entries)) :missing)))))))
+
+;;; Tangle plan
+
+(ert-deftest devops-command-functions-noninteractive-drift-test ()
+  "The noninteractive drift checks run `devops-command-functions' too."
+  (devops-test--with-local-target target
+    (devops-test--with-org (format devops-test--drift-org target)
+      (let ((buf (current-buffer)))
+        (devops-test--with-command-headings calls
+          (let ((at (devops-drift-at buf (point-max)))
+                (headline (devops-drift-headline buf "One"))
+                (custom-id (devops-drift-custom-id buf "one"))
+                (all (devops-drift-all buf)))
+            (should (equal calls
+                           `(("drift" nil "Two" ,at nil)
+                             ("drift" nil "One" ,headline nil)
+                             ("drift" nil "One" ,custom-id nil)
+                             ("drift" t "Two" ,all nil))))))))))
 
 (ert-deftest devops-drift-file-source-test ()
   "SOURCE may be a file name; a non-org file is refused."
