@@ -48,6 +48,8 @@ The directory is removed afterwards."
         (devops-mode 1)
         (should (advice-member-p #'devops--execute-on-target
                                  'org-babel-execute-src-block))
+        (should (advice-member-p #'devops--detach-stdin
+                                 'org-babel-sh-evaluate))
         (should (advice-member-p #'devops--resolve-ref-sync
                                  'org-babel-ref-resolve)))
     (devops-mode 1)))
@@ -1611,6 +1613,55 @@ replaces the placeholder in the buffer when the command finishes."
             (let ((kill-buffer-query-functions nil))
               (kill-buffer buf))))))))
 
+(ert-deftest devops-session-async-stdin-test ()
+  "A command that reads its standard input does not take the end marker.
+ob-comint types the echo of the marker after the body, where `head' would
+read it as its input: the marker was never printed, and the block kept
+its placeholder.  A `cd' in the body still holds for its next line."
+  (let ((devops-enable-session-async t))
+    (devops-test--with-local-target target
+      (let ((session (devops--session-name target)))
+        (unwind-protect
+            (devops-test--with-org
+                (format (concat "#+TARGET: %s (local)\n\n"
+                                "* Run\t\t:local:\n\n"
+                                "#+begin_src sh :results output\n"
+                                "mkdir sub\ncd sub\n"
+                                "head -n 1\necho in $(basename $PWD)\n"
+                                "#+end_src\n")
+                        target)
+              (goto-char (point-min))
+              (re-search-forward "begin_src")
+              (let* ((org-confirm-babel-evaluate nil)
+                     (uuid (org-babel-execute-src-block))
+                     (deadline (+ (float-time) 30)))
+                (while (and (< (float-time) deadline)
+                            (save-excursion
+                              (goto-char (point-min))
+                              (search-forward uuid nil t)))
+                  (accept-process-output nil 0.2))
+                (goto-char (point-min))
+                (should-not (search-forward uuid nil t))
+                (should (re-search-forward "^: in sub$" nil t))
+                (should-not (devops--session-busy-p session))))
+          (when-let* ((buf (get-buffer session)))
+            (let ((kill-buffer-query-functions nil))
+              (kill-buffer buf))))))))
+
+(ert-deftest devops-detach-stdin-test ()
+  "Only an async session block on a target has its body wrapped."
+  (let ((async '((:async . "yes") (:session . "s")))
+        (sync '((:session . "s"))))
+    (let ((devops--block-target '("local" . "/srv/app/")))
+      (should (equal (devops--detach-stdin (list "s" "ls\n" async nil nil))
+                     (list "s" "{ :\nls\n} </dev/null" async nil nil)))
+      (should (equal (devops--detach-stdin (list "s" "ls" sync))
+                     (list "s" "ls" sync)))
+      (should (equal (devops--detach-stdin (list nil "ls" async))
+                     (list nil "ls" async))))
+    (should (equal (devops--detach-stdin (list "s" "ls" async))
+                   (list "s" "ls" async)))))
+
 (ert-deftest devops-session-async-parallel-blocks-test ()
   "Two blocks run at once go to two sessions, and each gets its own output.
 Sent to one shell, the second block's input landed inside the first
@@ -2077,6 +2128,133 @@ made are killed afterwards."
     (goto-char (point-min))
     (re-search-forward "begin_src")
     (should-error (devops-run-in-terminal) :type 'user-error)))
+
+(defmacro devops-test--with-terminal-run (dir &rest body)
+  "Run BODY in a sh block's org buffer, its target DIR, with a fake ghostel.
+`events' collects what `devops-terminal-run-functions' are told, newest
+first, as (EVENT . RUN)."
+  (declare (indent 1))
+  `(devops-test--with-fake-ghostel
+     (let* ((events nil)
+            (devops-terminal-run-functions
+             (list (lambda (event run) (push (cons event run) events)))))
+       (unwind-protect
+           (devops-test--with-org
+               (format (concat "#+TARGET: %s (local)\n\n"
+                               "* Run\t\t:local:\n\n"
+                               "#+begin_src sh\necho hi\n#+end_src\n")
+                       ,dir)
+             (goto-char (point-min))
+             (re-search-forward "begin_src")
+             ,@body)
+         (devops--terminal-run-unwatch)))))
+
+(ert-deftest devops-terminal-run-functions-test ()
+  "A run in the terminal is told at its start, and at its end with what
+the terminal showed and the exit status the shell gave."
+  (devops-test--with-local-target dir
+    (devops-test--with-terminal-run dir
+      (let ((terminal (get-buffer-create (devops--ghostel-buffer-name dir))))
+        (push (list (buffer-name terminal) nil) started)
+        (with-current-buffer terminal (insert "earlier\n$"))
+        (devops-run-in-terminal)
+        (pcase-let ((`((start . ,run)) events))
+          (should (equal (plist-get run :body) "echo hi"))
+          (should (equal (plist-get run :dir) dir))
+          (should (= (plist-get run :pos)
+                     (save-excursion (org-babel-where-is-src-block-head)))))
+        (should (equal pasted `((,(buffer-name terminal) "echo hi"))))
+        ;; the prompt drawn again is no end, and neither is a check
+        ;; while the command runs
+        (devops--terminal-run-finished terminal 0)
+        (devops--terminal-run-check)
+        (devops--terminal-run-started terminal)
+        (setq busy t)
+        (devops--terminal-run-check)
+        (should (= (length events) 1))
+        (with-current-buffer terminal (insert " echo hi\nhi\n$ "))
+        (setq busy nil)
+        (devops--terminal-run-finished terminal 3)
+        (devops--terminal-run-check)
+        (pcase-let ((`((end . ,end) (start . ,start)) events))
+          (should (eq (plist-get end :id) (plist-get start :id)))
+          (should (eq (plist-get end :terminal) terminal))
+          (should (equal (plist-get end :exit) 3))
+          (should (equal (plist-get end :output) "echo hi\nhi"))
+          (should-not (plist-get end :error)))
+        (should-not devops--terminal-runs)
+        (should-not devops--terminal-run-timer)))))
+
+(ert-deftest devops-terminal-run-refused-test ()
+  "A function that signals at the start stops the run."
+  (devops-test--with-local-target dir
+    (devops-test--with-terminal-run dir
+      (let ((devops-terminal-run-functions
+             (list (lambda (_event _run) (user-error "No")))))
+        (should-error (devops-run-in-terminal) :type 'user-error))
+      (should-not started)
+      (should-not pasted)
+      (should-not devops--terminal-runs))))
+
+(ert-deftest devops-terminal-run-busy-test ()
+  "A run a busy terminal refuses is told its end, with the error."
+  (devops-test--with-local-target dir
+    (devops-test--with-terminal-run dir
+      (get-buffer-create (devops--ghostel-buffer-name dir))
+      (push (list (devops--ghostel-buffer-name dir) nil) started)
+      (setq busy t)
+      (should-error (devops-run-in-terminal) :type 'user-error)
+      (pcase-let ((`((end . ,end) (start . ,_)) events))
+        (should (string-match-p "busy" (plist-get end :error))))
+      (should-not devops--terminal-runs))))
+
+(ert-deftest devops-terminal-run-closed-test ()
+  "A run whose terminal is killed ends with an error."
+  (devops-test--with-local-target dir
+    (devops-test--with-terminal-run dir
+      (devops-run-in-terminal)
+      (kill-buffer (devops--ghostel-buffer-name dir))
+      (devops--terminal-run-check)
+      (pcase-let ((`((end . ,end) (start . ,_)) events))
+        (should (string-match-p "closed" (plist-get end :error)))))))
+
+(ert-deftest devops-terminal-run-no-marks-test ()
+  "Without the shell's marks, a local run ends when nothing runs any more.
+A remote one cannot tell, and goes on."
+  (devops-test--with-local-target dir
+    (devops-test--with-terminal-run dir
+      (devops-run-in-terminal)
+      (setq busy t)
+      (devops--terminal-run-check)
+      (should (= (length events) 1))
+      (setq busy nil)
+      (let ((entry (car devops--terminal-runs)))
+        (devops--terminal-run-put entry :dir "/ssh:web1:/srv/")
+        (devops--terminal-run-check)
+        (should (= (length events) 1))
+        (devops--terminal-run-put entry :dir dir))
+      (devops--terminal-run-check)
+      (should (eq (car (car events)) 'end))
+      (should-not (plist-get (cdr (car events)) :exit)))))
+
+(ert-deftest devops-terminal-run-untold-test ()
+  "With no function to tell, a run is not followed."
+  (devops-test--with-local-target dir
+    (devops-test--with-terminal-run dir
+      (let ((devops-terminal-run-functions nil))
+        (devops-run-in-terminal))
+      (should pasted)
+      (should-not devops--terminal-runs)
+      (should-not devops--terminal-run-timer))))
+
+(ert-deftest devops--terminal-output-test ()
+  "The output is what came after the text before, less the same prompt."
+  (should (equal (devops--terminal-output "old\n~ % " "old\n~ % ls\na b\n~ %")
+                 "ls\na b"))
+  (should (equal (devops--terminal-output "" "~ % ls\na\n/tmp % ")
+                 "~ % ls\na\n/tmp %"))
+  ;; scrolled off: the text before is no prefix any more
+  (should (equal (devops--terminal-output "gone\n$" "$ ls\na\n$") "$ ls\na")))
 
 ;;; Drift detection (devops-drift.el)
 

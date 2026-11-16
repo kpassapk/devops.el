@@ -115,8 +115,9 @@ A src block then gets `:session' and `:async' injected alongside its
 `:dir'.  Blocks will print a UUID on execution; this UUID gets replaced
 by the result once the command finishes.
 
-If a command never finishes, or gets stuck asking for input,
-use `devops-goto-session' / `devops-restart-session' to recover.
+A shell block's commands read their standard input from /dev/null, see
+`devops--detach-stdin'.  If a command never finishes, use
+`devops-goto-session' / `devops-restart-session' to recover.
 
 This is off by default, since it changes behavior for blocks that
 are not idempotent.  It is also turned off for `:results value'."
@@ -494,6 +495,29 @@ the run, with the session it gets bound to `devops-block-session'."
                 (devops--session-name (cdr pair)))))))
     (apply fn args)))
 
+(defun devops--detach-stdin (args)
+  "Filter the arguments of `org-babel-sh-evaluate', ARGS.
+The body of a block that runs async in a target's session is wrapped so
+that its commands read their standard input from /dev/null.
+
+ob-comint types the body into the session and, after it, an echo of the
+marker that ends the run.  A command that reads its standard input, as
+`podman compose run' and `ssh' do, takes that echo as its input.  The
+marker is then never printed: the result never arrives, and the session
+stays busy.  The braces group, they do not fork, so a `cd' or an
+`export' in the body still holds for the lines after it.  A password
+prompt reads the terminal, not standard input, and still works."
+  (pcase-let ((`(,session ,body ,params . ,rest) args))
+    (if (and devops--block-target
+             session
+             (stringp body)
+             (org-babel-comint-use-async params))
+        `(,session
+          ;; `:' so that a body of comments alone is no syntax error
+          ,(concat "{ :\n" (org-trim body) "\n} </dev/null")
+          ,params ,@rest)
+      args)))
+
 (defun devops--resolve-ref-sync (fn &rest args)
   "Run `org-babel-ref-resolve' (FN with ARGS) under `devops-with-sync'."
   (devops-with-sync
@@ -543,8 +567,11 @@ are any.  Return FN's value."
         (advice-add 'org-babel-execute-src-block :around
                     #'devops--execute-on-target)
         (advice-add 'org-babel-ref-resolve :around
-                    #'devops--resolve-ref-sync))
+                    #'devops--resolve-ref-sync)
+        (advice-add 'org-babel-sh-evaluate :filter-args
+                    #'devops--detach-stdin))
     (advice-remove 'org-babel-execute-src-block #'devops--execute-on-target)
+    (advice-remove 'org-babel-sh-evaluate #'devops--detach-stdin)
     (advice-remove 'org-babel-ref-resolve #'devops--resolve-ref-sync)))
 
 (defun devops--heading-sessions ()
@@ -1025,6 +1052,8 @@ is an alist of (NAME . VALUE) exported in that shell."
 (declare-function ghostel-send-key "ghostel" (key-name &optional mods))
 (declare-function ghostel-alt-screen-p "ghostel" ())
 (declare-function ghostel-command-running-p "ghostel" ())
+(declare-function ghostel--copy-all-text "ghostel-module" (term))
+(defvar ghostel--term)
 
 (defun devops--ghostel-buffer-name (dir)
   "Return the name of the ghostel terminal for DIR, one per target."
@@ -1079,18 +1108,162 @@ started; BODY is in the kill ring for it."
   (or (ghostel-alt-screen-p)
       (ghostel-command-running-p)))
 
-(defun devops--run-in-ghostel (dir env-vars body)
+(defun devops--run-in-ghostel (dir env-vars body &optional run)
   "Run BODY in the ghostel terminal for DIR, with ENV-VARS exported.
 A terminal already open gets ENV-VARS as `export' lines, and is refused
 while a command runs in it.  A new one gets them in its environment,
-and BODY as typeahead its shell reads once it starts."
+and BODY as typeahead its shell reads once it starts.  RUN, when given,
+is the run `devops-terminal-run-functions' are told the end of."
   (pcase-let ((`(,buf . ,open) (devops--ghostel-terminal dir env-vars)))
     (with-current-buffer buf
       (when (and open (devops--ghostel-busy-p))
         (user-error "Terminal %s is busy" (buffer-name)))
+      (when run
+        (devops--terminal-run-watch run buf))
       (ghostel-paste-string
        (devops--terminal-input (and open env-vars) body))
       (ghostel-send-key "return"))))
+
+;;; Terminal runs, for a package that logs runs
+
+(defvar devops-terminal-run-functions nil
+  "Functions called when `devops-run-in-terminal' runs a block.
+Each is called with EVENT and RUN, in the block's buffer.  RUN is a
+plist: `:id', an object that stands for this run, the same at its start
+and its end; `:pos', where the block begins; `:body'; and `:dir'.
+
+EVENT is `start' before anything is sent to the terminal.  A function
+that signals an error there stops the run.
+
+EVENT is `end' once the command is over and the terminal is back at its
+prompt.  RUN then also has `:terminal', the terminal's buffer; `:exit',
+the exit status, or nil when the shell did not tell; `:output', what
+the terminal showed since the start, the command itself included; and
+`:error', a string, when the run could not be followed to its end.
+
+The end of a command is the shell's to tell, with the OSC 133 marks of
+ghostel's shell integration.  Without them a local terminal is over
+when nothing runs in it any more, and the end of a remote one is only
+known when it is closed.")
+
+(defvar devops--terminal-runs nil
+  "The terminal runs being followed, as (BUFFER . RUN), BUFFER a terminal.
+RUN is the plist of `devops-terminal-run-functions', with what is known
+of the run so far.")
+
+(defvar devops--terminal-run-timer nil
+  "The timer that looks at `devops--terminal-runs'.")
+
+(defun devops--terminal-text ()
+  "Return all the text of the current ghostel terminal."
+  (or (and (fboundp 'ghostel--copy-all-text)
+           (bound-and-true-p ghostel--term)
+           (ignore-errors (ghostel--copy-all-text ghostel--term)))
+      (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun devops--terminal-output (before after)
+  "Return what a terminal showed between its texts BEFORE and AFTER.
+The prompt AFTER ends with is left out when it is the one BEFORE ended
+with."
+  (let* ((before (string-trim-right before))
+         (after (string-trim-right after))
+         (new (if (string-prefix-p before after)
+                  (substring after (length before))
+                after))
+         (prompt (car (last (split-string before "\n")))))
+    (string-trim
+     (if (and (not (string-empty-p prompt))
+              (string-suffix-p (concat "\n" prompt) new))
+         (substring new 0 (- (length prompt)))
+       new))))
+
+(defun devops--terminal-run-put (entry &rest props)
+  "Set PROPS, a plist, in the run of ENTRY."
+  (while props
+    (setcdr entry (plist-put (cdr entry) (pop props) (pop props)))))
+
+(defun devops--terminal-run-watch (run buffer)
+  "Follow RUN, about to be sent to the terminal BUFFER, to its end."
+  (push (cons buffer
+              (append run
+                      (list :terminal buffer
+                            :since (float-time)
+                            :before (with-current-buffer buffer
+                                      (devops--terminal-text)))))
+        devops--terminal-runs)
+  (add-hook 'ghostel-command-start-functions #'devops--terminal-run-started)
+  (add-hook 'ghostel-command-finish-functions #'devops--terminal-run-finished)
+  (unless devops--terminal-run-timer
+    (setq devops--terminal-run-timer
+          (run-with-timer 1 1 #'devops--terminal-run-check))))
+
+(defun devops--terminal-run-started (buffer)
+  "On `ghostel-command-start-functions': a command starts in BUFFER."
+  (when-let* ((entry (assq buffer devops--terminal-runs)))
+    (devops--terminal-run-put entry :ran t :done nil :marks t)))
+
+(defun devops--terminal-run-finished (buffer exit)
+  "On `ghostel-command-finish-functions': a command ends in BUFFER with EXIT.
+A prompt that is drawn again tells an end with no start before it."
+  (when-let* ((entry (assq buffer devops--terminal-runs))
+              ((plist-get (cdr entry) :ran)))
+    (devops--terminal-run-put entry :done t :exit exit :marks t)))
+
+(defun devops--terminal-run-end (entry &optional error)
+  "Tell `devops-terminal-run-functions' the end of the run of ENTRY.
+ERROR, a string, is why it could not be followed to its end."
+  (setq devops--terminal-runs (delq entry devops--terminal-runs))
+  (let* ((buffer (car entry))
+         (run (cdr entry))
+         (output (if (buffer-live-p buffer)
+                     (devops--terminal-output
+                      (plist-get run :before)
+                      (with-current-buffer buffer (devops--terminal-text)))
+                   ""))
+         (run (list :id (plist-get run :id)
+                    :pos (plist-get run :pos)
+                    :body (plist-get run :body)
+                    :dir (plist-get run :dir)
+                    :terminal buffer
+                    :exit (plist-get run :exit)
+                    :output output
+                    :error error))
+         (origin (marker-buffer (plist-get run :pos))))
+    (with-current-buffer (if (buffer-live-p origin) origin (current-buffer))
+      (run-hook-with-args 'devops-terminal-run-functions 'end run))))
+
+(defun devops--terminal-run-check ()
+  "End the terminal runs that are over."
+  (dolist (entry (copy-sequence devops--terminal-runs))
+    (with-demoted-errors "devops: %S"
+      (let* ((buffer (car entry))
+             (run (cdr entry)))
+        (cond
+         ((not (buffer-live-p buffer))
+          (devops--terminal-run-end entry "The terminal was closed"))
+         ((with-current-buffer buffer (devops--ghostel-busy-p))
+          (devops--terminal-run-put entry :ran t))
+         ((plist-get run :done)
+          (devops--terminal-run-end entry))
+         ;; No marks from this shell: all there is to go by is that
+         ;; nothing runs, which a remote terminal cannot tell.
+         ((and (not (plist-get run :marks))
+               (not (file-remote-p (plist-get run :dir)))
+               (or (plist-get run :ran)
+                   (> (- (float-time) (plist-get run :since)) 5)))
+          (devops--terminal-run-end entry))))))
+  (unless devops--terminal-runs
+    (devops--terminal-run-unwatch)))
+
+(defun devops--terminal-run-unwatch ()
+  "Stop following terminal runs."
+  (setq devops--terminal-runs nil)
+  (remove-hook 'ghostel-command-start-functions #'devops--terminal-run-started)
+  (remove-hook 'ghostel-command-finish-functions
+               #'devops--terminal-run-finished)
+  (when devops--terminal-run-timer
+    (cancel-timer devops--terminal-run-timer)
+    (setq devops--terminal-run-timer nil)))
 
 (defun devops--open-terminal-at-dir (dir &optional env-vars body)
   "Open `devops-terminal-program' in DIR with ENV-VARS exported.
@@ -1168,14 +1341,35 @@ block's :var arguments are exported first."
                     (devops--src-block-body))))
     (unless body
       (user-error "Not in a shell src block with a body"))
-    (devops--run-in-ghostel (devops--block-terminal-dir (nth 2 info))
-                            (devops-src-block-env-vars)
-                            body)))
+    (let* ((dir (devops--block-terminal-dir (nth 2 info)))
+           (env-vars (devops-src-block-env-vars))
+           (run (and devops-terminal-run-functions
+                     (list :id (make-symbol "run")
+                           :pos (copy-marker (nth 5 info))
+                           :body body
+                           :dir dir))))
+      (when run
+        (run-hook-with-args 'devops-terminal-run-functions 'start run))
+      (condition-case err
+          (devops--run-in-ghostel dir env-vars body run)
+        (error
+         (when run
+           (setq devops--terminal-runs
+                 (cl-remove-if (lambda (entry)
+                                 (eq (plist-get (cdr entry) :id)
+                                     (plist-get run :id)))
+                               devops--terminal-runs))
+           (run-hook-with-args 'devops-terminal-run-functions 'end
+                               (append run
+                                       (list :error
+                                             (error-message-string err)))))
+         (signal (car err) (cdr err)))))))
 
 (defun devops-unload-function ()
   "Turn `devops-mode' off, removing its advice before unloading.
 Return nil, so the rest of the unloading proceeds as usual."
   (devops-mode -1)
+  (devops--terminal-run-unwatch)
   (setq org-link-parameters (assoc-delete-all "target" org-link-parameters))
   (org-link-make-regexps)
   nil)

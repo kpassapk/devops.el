@@ -344,6 +344,8 @@ a `cd` or `export` from an earlier block. A block with its own
 `M-x devops-goto-session` pops to a session of the heading's target, and
 `M-x devops-restart-session` kills all of them.
 
+`devops.el` inhibits reading inputs from stdin, so that commands don't swallow the end marker.
+
 Caveats:
 
 - Only works with `:results output`
