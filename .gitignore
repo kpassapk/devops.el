@@ -1,3 +1,5 @@
 /.agent-shell/
 *.elc
 .claude/*
+/.clj-kondo/.cache/*
+/.lsp/.cache/*
