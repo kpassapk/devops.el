@@ -113,28 +113,12 @@ The directory is removed afterwards."
   (should (null (devops--parse-target-keyword "malformed")))
   (should (null (devops--parse-target-keyword "/no/tag/here"))))
 
-(ert-deftest devops--parse-target-keyword-ref-test ()
-  "A #+TARGET value may be a noweb-style reference, kept as written."
-  (should (equal (devops--parse-target-keyword "<<server-target()>> (server)")
-                 '("server" . "<<server-target()>>")))
-  (should (equal (devops--parse-target-keyword "<<input-target>> (server)")
-                 '("server" . "<<input-target>>")))
-  ;; Arguments may contain spaces; the tag is still the last parenthesis.
-  (should (equal (devops--parse-target-keyword
-                  "<<t(INSTANCE=\"a b\")>> (server)")
-                 '("server" . "<<t(INSTANCE=\"a b\")>>"))))
-
 (ert-deftest devops--parse-target-keyword-link-style-test ()
   "A #+TARGET value may name its tag first, like #+LINK."
   (should (equal (devops--parse-target-keyword "server1 /ssh:host1:")
                  '("server1" . "/ssh:host1:")))
   (should (equal (devops--parse-target-keyword "local /srv/app/")
                  '("local" . "/srv/app/")))
-  (should (equal (devops--parse-target-keyword "server <<server-target()>>")
-                 '("server" . "<<server-target()>>")))
-  (should (equal (devops--parse-target-keyword
-                  "server <<t(INSTANCE=\"a b\")>>")
-                 '("server" . "<<t(INSTANCE=\"a b\")>>")))
   ;; A relative directory in the old form is not read as a tag.
   (should (equal (devops--parse-target-keyword "app (local)")
                  '("local" . "app")))
@@ -148,14 +132,6 @@ The directory is removed afterwards."
               "* Heading\n")
     (should (equal (devops-target-tag-alist)
                    '(("t1" . "/srv/one/") ("t2" . "/srv/two/"))))))
-
-(ert-deftest devops-target-ref-test ()
-  "`devops-target-ref' tells a reference from a literal target."
-  (should (equal (devops-target-ref "<<server-target()>>") "server-target()"))
-  (should (equal (devops-target-ref "<<input-target>>") "input-target"))
-  (should (null (devops-target-ref "/ssh:host:")))
-  (should (null (devops-target-ref "..")))
-  (should (null (devops-target-ref "<<>>"))))
 
 (ert-deftest devops-target-tag-alist-test ()
   "Build tag->target alist from #+TARGET keywords."
@@ -177,111 +153,6 @@ The directory is removed afterwards."
     (should (equal (devops--resolve-target-for-tag "t1") "/srv/one/"))
     (should (equal (devops--resolve-target-for-tag "t2") "/srv/two/"))
     (should (null (devops--resolve-target-for-tag "unknown")))))
-
-(ert-deftest devops--resolve-target-for-tag-literal-ref-test ()
-  "A bare <<NAME>> is the text of a fixed-width or example block."
-  (devops-test--with-org
-      (concat "#+TARGET: <<fw>> (t1)\n"
-              "#+TARGET: <<ex>> (t2)\n\n"
-              "#+name: fw\n: /srv/one/\n\n"
-              "#+name: ex\n#+begin_example\n/srv/two/\n#+end_example\n\n"
-              "* Heading\n")
-    (should (equal (devops--resolve-target-for-tag "t1") "/srv/one/"))
-    (should (equal (devops--resolve-target-for-tag "t2") "/srv/two/"))))
-
-(ert-deftest devops--resolve-target-for-tag-src-ref-test ()
-  "<<NAME()>> runs a src block and takes its one-line value."
-  (devops-test--with-org
-      (concat "#+TARGET: <<t()>> (t1)\n\n"
-              "* Locate\n\n"
-              "#+name: t\n#+begin_src sh :results output\n"
-              "echo /srv/three/\n#+end_src\n\n"
-              "#+name: v\n#+begin_src sh\n"
-              "echo /srv/four/\n#+end_src\n")
-    (let ((org-confirm-babel-evaluate nil))
-      (should (equal (devops--resolve-target-for-tag "t1") "/srv/three/"))
-      ;; :results value hands back a one-cell table; it is unwrapped.
-      (should (equal (devops--target-from-ref "t1" "v()") "/srv/four/")))))
-
-(ert-deftest devops--resolve-target-for-tag-src-ref-args-test ()
-  "A reference may pass arguments, like a #+call: line."
-  (devops-test--with-org
-      (concat "#+TARGET: <<t(HOST=\"two\")>> (t1)\n\n"
-              "* Locate\n\n"
-              "#+name: t\n#+begin_src sh :results output :var HOST=\"one\"\n"
-              "echo /ssh:$HOST:\n#+end_src\n")
-    (let ((org-confirm-babel-evaluate nil))
-      (should (equal (devops--resolve-target-for-tag "t1") "/ssh:two:")))))
-
-(ert-deftest devops--resolve-target-for-tag-bare-src-ref-errors-test ()
-  "A bare <<NAME>> naming a src block is refused, not run."
-  (devops-test--with-org
-      (concat "#+TARGET: <<t>> (t1)\n\n"
-              "#+name: t\n#+begin_src sh :results output\n"
-              "echo /srv/three/\n#+end_src\n")
-    (let ((org-confirm-babel-evaluate nil))
-      (should-error (devops--resolve-target-for-tag "t1") :type 'user-error))))
-
-(ert-deftest devops--resolve-target-for-tag-multiline-errors-test ()
-  "A reference that yields more than one line is not a target."
-  (devops-test--with-org
-      (concat "#+TARGET: <<t()>> (t1)\n\n"
-              "#+name: t\n#+begin_src sh :results output\n"
-              "echo /srv/a/; echo /srv/b/\n#+end_src\n")
-    (let ((org-confirm-babel-evaluate nil))
-      (should-error (devops--resolve-target-for-tag "t1") :type 'user-error))))
-
-(ert-deftest devops--resolve-target-for-tag-missing-ref-errors-test ()
-  "A reference to a block that does not exist is an error."
-  (devops-test--with-org "#+TARGET: <<nowhere()>> (t1)\n\n* Heading\n"
-    (should-error (devops--resolve-target-for-tag "t1"))))
-
-(ert-deftest devops--resolve-target-for-tag-self-ref-errors-test ()
-  "A reference block under the tag it defines errors instead of recursing."
-  (devops-test--with-org
-      (concat "#+TARGET: <<t()>> (t1)\n\n"
-              "* Locate\t\t:t1:\n\n"
-              "#+name: t\n#+begin_src sh :results output\n"
-              "echo /srv/three/\n#+end_src\n")
-    (let ((org-confirm-babel-evaluate nil))
-      (should-error (devops--resolve-target-for-tag "t1") :type 'user-error))))
-
-(defvar devops-test--seen nil
-  "Values of `devops-resolving-target' seen by test blocks, latest first.")
-
-(ert-deftest devops-resolving-target-test ()
-  "`devops-resolving-target' is the innermost (TAG . REF) while resolving."
-  (devops-test--with-org
-      (concat "#+TARGET: t1 <<a()>>\n#+TARGET: t2 <<b()>>\n"
-              "#+TARGET: t3 <<c()>>\n\n"
-              "* A\t\t:t2:\n\n"
-              "#+name: a\n#+begin_src emacs-lisp\n"
-              "(push devops-resolving-target devops-test--seen)\n"
-              "temporary-file-directory\n#+end_src\n\n"
-              "* B\n\n"
-              "#+name: b\n#+begin_src emacs-lisp\n"
-              "(push devops-resolving-target devops-test--seen)\n"
-              "temporary-file-directory\n#+end_src\n\n"
-              "#+name: c\n#+begin_src emacs-lisp\n"
-              "(error \"Boom\")\n#+end_src\n")
-    (let ((org-confirm-babel-evaluate nil)
-          (devops-test--seen nil))
-      (should-not devops-resolving-target)
-      ;; Resolving t1 runs a, under t2, which first resolves t2 by b.
-      (should (equal (devops--resolve-target-for-tag "t1")
-                     temporary-file-directory))
-      (should (equal devops-test--seen '(("t1" . "a()") ("t2" . "b()"))))
-      (should-not devops-resolving-target)
-      (should-error (devops--resolve-target-for-tag "t3"))
-      (should-not devops-resolving-target))))
-
-(ert-deftest devops-heading-targets-resolves-only-its-tags-test ()
-  "Only the references of tags on the heading are resolved."
-  (devops-test--with-org
-      (concat "#+TARGET: /srv/one/ (t1)\n"
-              "#+TARGET: <<nowhere()>> (t2)\n\n"
-              "* Heading\t\t:t1:\n")
-    (should (equal (devops-heading-targets) '(("t1" . "/srv/one/"))))))
 
 ;;; Heading tag resolution
 
@@ -993,28 +864,24 @@ the heading the way it does after `devops-tangle'."
   "Set by the blocks of `devops-tangle-plan-runs-nothing-test' if they run.")
 
 (ert-deftest devops-tangle-plan-runs-nothing-test ()
-  "The plan runs no block: no header value, noweb or dynamic target."
+  "The plan runs no block: no header value and no noweb reference."
   (let ((devops-test--plan-ran nil)
         (org-confirm-babel-evaluate nil))
     (devops-test--with-org
-        (concat "#+TARGET: dyn <<where()>>\n\n"
-                "#+name: where\n"
-                "#+begin_src emacs-lisp\n"
-                "(setq devops-test--plan-ran t) \"/srv/x/\"\n"
-                "#+end_src\n\n"
+        (concat "#+TARGET: srv /srv/x/\n\n"
                 "#+name: part\n"
                 "#+begin_src emacs-lisp\n"
                 "(setq devops-test--plan-ran t)\n"
                 "#+end_src\n\n"
-                "* Deploy\t\t:dyn:\n\n"
+                "* Deploy\t\t:srv:\n\n"
                 "#+begin_src txt :tangle a.txt :noweb yes "
                 ":var v=(setq devops-test--plan-ran t)\n"
                 "<<part()>>\n#+end_src\n")
       (let ((plan (devops-tangle-plan (current-buffer) (point-max))))
         (should-not devops-test--plan-ran)
-        (should (equal plan '(((:tag . "dyn") (:target . "<<where()>>")
+        (should (equal plan '(((:tag . "srv") (:target . "/srv/x/")
                                (:heading . "Deploy") (:path . "a.txt")
-                               (:file))))))
+                               (:file . "/srv/x/a.txt"))))))
       (should-not devops-test--plan-ran))))
 
 (ert-deftest devops-tangle-plan-no-target-test ()
@@ -1215,24 +1082,6 @@ targets land next to the org file rather than in the system temp dir."
       (re-search-forward "begin_src")
       (let ((org-confirm-babel-evaluate nil))
         (should-error (org-babel-execute-src-block) :type 'user-error)))))
-
-(ert-deftest devops-execute-src-block-injects-dir-from-ref-test ()
-  "A block under a tag whose target is a reference runs where it resolves."
-  (devops-test--with-local-target target
-    (devops-test--with-org
-        (format (concat "#+TARGET: <<where()>> (local)\n\n"
-                        "* Locate\n\n"
-                        "#+name: where\n"
-                        "#+begin_src sh :results output\necho %s\n#+end_src\n\n"
-                        "* Run\t\t:local:\n\n"
-                        "#+begin_src sh\npwd\n#+end_src\n")
-                target)
-      (goto-char (point-max))
-      (re-search-backward "begin_src")
-      (let* ((org-confirm-babel-evaluate nil)
-             (result (org-babel-execute-src-block)))
-        (should (equal (file-name-as-directory (file-truename (org-trim result)))
-                       (file-name-as-directory (file-truename target))))))))
 
 ;;; Async sessions (decision 2: async execution in per-target sessions)
 

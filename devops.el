@@ -77,7 +77,6 @@
 ;;
 ;; For packages that build on it:
 ;;
-;; - `devops-resolving-target'  (TAG . REF) while a dynamic target resolves
 ;; - `devops-tangle-at'         tangle a heading, noninteractively
 ;; - `devops-tangle-plan'       what a tangle would write, running nothing
 ;; - `devops-command-functions' called after each tangle and drift check
@@ -153,16 +152,15 @@ Bound by `devops-with-sync' around tangling and drift checks.")
 (defun devops-user-run-p ()
   "Non-nil if the src block being executed is the user's run.
 Nil for the runs devops.el makes itself, under `devops-with-sync': a
-reference, a dynamic target, tangling, a drift check.  Meaningful in
+reference, tangling, a drift check.  Meaningful in
 `org-babel-after-execute-hook'."
   (not devops--inhibit-async))
 
 (defun devops--parse-target-keyword (value)
   "Parse a #+TARGET VALUE into (TAG . TARGET).
 VALUE is \"TAG TARGET\", like org's #+LINK, or the older \"TARGET (TAG)\".
-TARGET is a directory, a TRAMP prefix, or a reference to a named block
-written in noweb's brackets, `<<NAME>>' or `<<NAME(ARGS)>>'."
-  (let ((target "\\(<<.*>>\\|[^ ]+\\)"))
+TARGET is a directory or a TRAMP prefix."
+  (let ((target "\\([^ ]+\\)"))
     (cond
      ((string-match (concat "\\`" target " +(\\([^)]+\\))\\'") value)
       (cons (match-string 2 value) (match-string 1 value)))
@@ -178,72 +176,18 @@ written in noweb's brackets, `<<NAME>>' or `<<NAME(ARGS)>>'."
   (delq nil (mapcar #'devops--parse-target-keyword
                     (devops--org-keywords "TARGET"))))
 
-(defun devops-target-ref (target)
-  "Return the reference inside TARGET, a #+TARGET value, or nil if literal."
-  (and (string-match "\\`<<\\(.+\\)>>\\'" target)
-       (match-string 1 target)))
-
-(defvar devops--resolving-tags nil
-  "Tags whose target references are being resolved, innermost first.")
-
-(defvar devops-resolving-target nil
-  "The dynamic target being resolved, as (TAG . REF), or nil.
-Bound while `devops--target-from-ref' runs REF, the reference in TAG's
-#+TARGET keyword, so code called from it, such as a confirmation
-prompt, can tell the block runs to locate a target.  When resolutions
-nest, it holds the innermost.")
-
-(defun devops--target-value-string (value)
-  "Return VALUE, a resolved reference, as a trimmed string, or nil.
-A shell block with `:results value' hands its one line back as a
-one-cell table, which is unwrapped; anything that is not text is nil."
-  (while (and (consp value) (null (cdr value)))
-    (setq value (car value)))
-  (and (stringp value) (string-trim value)))
-
-(defun devops--target-from-ref (tag ref)
-  "Resolve REF, the reference in TAG's #+TARGET keyword, to a target.
-REF is resolved by `org-babel-ref-resolve', so it names a block in this
-buffer and honors whatever advises that function.  As in noweb, a bare
-NAME is the text of a literal block and NAME() runs a src block for its
-value."
-  (when (member tag devops--resolving-tags)
-    (user-error "Target %s: %s runs under its own tag" tag ref))
-  (when (and (not (string-match-p "(" ref))
-             (org-babel-find-named-block ref))
-    (user-error "Target %s: %s is a src block; write <<%s()>> to run it"
-                tag ref ref))
-  (let* ((devops--resolving-tags (cons tag devops--resolving-tags))
-         (devops-resolving-target (cons tag ref))
-         (value (devops--target-value-string
-                 (save-excursion (org-babel-ref-resolve ref)))))
-    (when (or (null value)
-              (string-empty-p value)
-              (string-match-p "\n" value))
-      (user-error "Target %s: %s must yield one line, got %S" tag ref value))
-    value))
-
 (defun devops--resolve-target-for-tag (tag)
   "Look up TAG in #+TARGET keywords, return target name or nil."
-  (when-let* ((target (cdr (assoc tag (devops-target-tag-alist)))))
-    (if-let* ((ref (devops-target-ref target)))
-        (devops--target-from-ref tag ref)
-      target)))
+  (cdr (assoc tag (devops-target-tag-alist))))
 
-(defun devops-heading-targets (&optional literal)
+(defun devops-heading-targets ()
   "Return list of (TAG . TARGET) for all matching tags on current heading.
 Searches heading's tags against all #+TARGET keywords.  Never prompts;
-`devops--heading-target' is the one that asks the user to choose.
-
-With LITERAL non-nil, a TARGET that references a block is returned as
-written, `<<NAME()>>', instead of running the block to resolve it."
+`devops--heading-target' is the one that asks the user to choose."
   (let ((tags (org-get-tags nil nil)))
     (delq nil
           (mapcar (lambda (tag)
-                    (when-let* ((target
-                                 (if literal
-                                     (cdr (assoc tag (devops-target-tag-alist)))
-                                   (devops--resolve-target-for-tag tag))))
+                    (when-let* ((target (devops--resolve-target-for-tag tag)))
                       (cons tag target)))
                   tags))))
 
@@ -432,8 +376,8 @@ TARGET is the heading's target."
 (defvar devops--block-target nil
   "The (TAG . TARGET) of the src block being executed, or nil.
 Bound by `devops--execute-on-target' for the run, so that
-`org-babel-after-execute-hook' knows where the block ran.  Resolving
-the target there again would run a dynamic target's block again.")
+`org-babel-after-execute-hook' knows where the block ran.  Looking
+the target up there again could prompt for it a second time.")
 
 (defvar devops-block-session nil
   "The name of the session the src block being executed was sent to.
@@ -745,12 +689,11 @@ Return the number of files tangled, or nil."
                    (devops--tangle-destination target path params file)))))
     (when files (length files))))
 
-(defun devops--tangle-spec (&optional arg literal)
+(defun devops--tangle-spec (&optional arg)
   "Return a tangle plan for the current buffer.
 Each entry is a plist (:tag TAG :target TARGET :heading-pos POS).
 
-With prefix ARG non-nil, include all target-tagged headings.  LITERAL
-is as in `devops-heading-targets'."
+With prefix ARG non-nil, include all target-tagged headings."
   (if arg
       (let (specs)
         (org-map-entries
@@ -760,13 +703,13 @@ is as in `devops-heading-targets'."
                                                    (org-get-tags)))))
                            (seq-remove (lambda (pair)
                                          (member (car pair) parent-tags))
-                                       (devops-heading-targets literal))))
+                                       (devops-heading-targets))))
              (push (list :tag (car pair)
                          :target (cdr pair)
                          :heading-pos (point))
                    specs))))
         (nreverse specs))
-    (let ((pairs (devops-heading-targets literal)))
+    (let ((pairs (devops-heading-targets)))
       (unless pairs
         (user-error "No #+TARGET match for tags on current heading"))
       (let ((pos (save-excursion (org-back-to-heading t) (point))))
@@ -879,10 +822,8 @@ be an `org-mode' buffer."
 (defun devops--tangle-plan-heading (source-buf heading-pos tag target)
   "Return the plan entries for tangling HEADING-POS in SOURCE-BUF to TARGET.
 TAG is TARGET's tag.  The blocks are those `org-babel-tangle-collect-blocks'
-collects in the subtree, read with `no-eval'.  TARGET is left as written
-when it references a block, and the entries then have no :file."
-  (let* ((ref (devops-target-ref target))
-         (target (if ref target (devops--expand-target source-buf target)))
+collects in the subtree, read with `no-eval'."
+  (let* ((target (devops--expand-target source-buf target))
          ;; Not `org-base-buffer-file-name', which Org 9.7 lacks.
          (buffer-fn (or (buffer-file-name (buffer-base-buffer))
                         (expand-file-name (buffer-name))))
@@ -904,16 +845,15 @@ when it references a block, and the entries then have no :file."
                          (cons :heading (org-get-heading t t t t))
                          (cons :path path)
                          (cons :file
-                               (unless ref
-                                 (devops--tangle-destination
-                                  target path params
-                                  ;; Expanding a TRAMP path may connect
-                                  ;; to resolve its `~'; it names its
-                                  ;; file already.
-                                  (if (tramp-tramp-file-p path)
-                                      path
-                                    (org-babel-effective-tangled-filename
-                                     buffer-fn lang path))))))
+                               (devops--tangle-destination
+                                target path params
+                                ;; Expanding a TRAMP path may connect
+                                ;; to resolve its `~'; it names its
+                                ;; file already.
+                                (if (tramp-tramp-file-p path)
+                                    path
+                                  (org-babel-effective-tangled-filename
+                                   buffer-fn lang path)))))
                    entries))))))
     (nreverse entries)))
 
@@ -924,9 +864,8 @@ does.  Return one alist per block and target, keyed :tag :target
 :heading :path :file: the target's tag and its target, the block's
 heading, its :tangle path, and the file it lands in on that target.
 
-Nothing runs: header arguments are read with `no-eval', no noweb
-reference is expanded, and a target that references a block is not
-resolved; its entries carry the target as written and a nil :file."
+Nothing runs: header arguments are read with `no-eval' and no noweb
+reference is expanded."
   (with-current-buffer source-buf
     (save-excursion
       (when pos (goto-char pos))
@@ -934,7 +873,7 @@ resolved; its entries carry the target as written and a nil :file."
                 (devops--tangle-plan-heading
                  source-buf (plist-get entry :heading-pos)
                  (plist-get entry :tag) (plist-get entry :target)))
-              (devops--tangle-spec (null pos) t)))))
+              (devops--tangle-spec (null pos))))))
 
 (defun devops--tangle-paths ()
   "Return a list of file paths expanded with each target.
@@ -993,7 +932,7 @@ current buffer."
   (let* ((sep (string-search ":" link))
          (tag (substring link 0 sep))
          (path (if sep (substring link (1+ sep)) ""))
-         (target (or (devops-with-sync (devops--resolve-target-for-tag tag))
+         (target (or (devops--resolve-target-for-tag tag)
                      (user-error "No #+TARGET for tag %s" tag))))
     (devops--target-link-destination target path)))
 
