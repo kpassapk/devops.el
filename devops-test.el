@@ -198,6 +198,48 @@ The directory is removed afterwards."
     (devops-set-header-args-from-tags)
     (should (equal (org-entry-get nil "header-args") ":dir /srv/one/"))))
 
+(ert-deftest devops-set-header-args-from-tags-keeps-others-test ()
+  "Setting :dir keeps the heading's other header arguments."
+  (devops-test--with-org
+      (concat "#+TARGET: /srv/one/ (t1)\n\n"
+              "* Download\t\t:t1:\n"
+              ":PROPERTIES:\n"
+              ":header-args: :noweb yes :dir /old/ :results output\n"
+              ":END:\n")
+    (org-back-to-heading)
+    (devops-set-header-args-from-tags)
+    (should (equal (org-entry-get nil "header-args")
+                   ":noweb yes :results output :dir /srv/one/"))))
+
+(ert-deftest devops-set-header-args-from-tags-no-target-test ()
+  "A heading with no target is refused and left unchanged."
+  (devops-test--with-org
+      (concat "#+TARGET: /srv/one/ (t1)\n\n"
+              "* Download\t\t:other:\n"
+              ":PROPERTIES:\n"
+              ":header-args: :results output\n"
+              ":END:\n")
+    (org-back-to-heading)
+    (should-error (devops-set-header-args-from-tags) :type 'user-error)
+    (should (equal (org-entry-get nil "header-args") ":results output"))))
+
+(ert-deftest devops--header-args-with-dir-test ()
+  "Replace or add :dir, keeping the other header arguments."
+  (should (equal (devops--header-args-with-dir nil "/a/") ":dir /a/"))
+  (should (equal (devops--header-args-with-dir "" "/a/") ":dir /a/"))
+  (should (equal (devops--header-args-with-dir ":dir /old/" "/a/") ":dir /a/"))
+  (should (equal (devops--header-args-with-dir
+                  ":dir \"/old dir/\" :noweb yes" "/a/")
+                 ":noweb yes :dir /a/"))
+  (should (equal (devops--header-args-with-dir ":dir :noweb yes" "/a/")
+                 ":noweb yes :dir /a/"))
+  (should (equal (devops--header-args-with-dir ":dirx 1" "/a/")
+                 ":dirx 1 :dir /a/"))
+  (should (equal (devops--header-args-with-dir
+                  ":noweb yes :dir (concat \"/a\" \"/b/\") :results output"
+                  "/c/")
+                 ":noweb yes :results output :dir /c/")))
+
 ;;; target: links
 
 (ert-deftest devops--target-link-destination-test ()
@@ -1772,6 +1814,50 @@ override (issue #14)."
     (should (equal (devops--tangle-paths)
                    (list (expand-file-name "foo.txt"))))))
 
+(ert-deftest devops--tangle-paths-no-var-eval-test ()
+  "Working out tangle paths does not run a block named in :var."
+  (devops-test--with-org
+      (concat "#+TARGET: /srv/one/ (t1)\n\n"
+              "* Deploy\t\t:t1:\n\n"
+              "#+name: get-host\n"
+              "#+begin_src emacs-lisp\n(error \"get-host ran\")\n#+end_src\n\n"
+              "#+begin_src sh :tangle conf :var host=get-host()\n"
+              "echo $host\n#+end_src\n")
+    (goto-char (point-min))
+    (re-search-forward "begin_src sh")
+    (let ((org-confirm-babel-evaluate nil))
+      (should (equal (devops--tangle-paths) '("/srv/one/conf"))))))
+
+(ert-deftest devops--tangle-paths-lisp-tangle-test ()
+  "A Lisp :tangle value is still evaluated."
+  (devops-test--with-org
+      (concat "#+TARGET: /srv/one/ (t1)\n\n"
+              "* Deploy\t\t:t1:\n\n"
+              "#+begin_src sh :tangle (concat \"co\" \"nf\")\n"
+              "echo hi\n#+end_src\n")
+    (goto-char (point-min))
+    (re-search-forward "begin_src")
+    (should (equal (devops--tangle-paths) '("/srv/one/conf")))))
+
+(ert-deftest devops-visit-file-other-window-test ()
+  "With a prefix argument, a single path opens in another window."
+  (devops-test--with-org
+      (concat "#+TARGET: /srv/one/ (t1)\n\n"
+              "* Deploy\t\t:t1:\n\n"
+              "#+begin_src sh :tangle foo.txt\n"
+              "echo hi\n#+end_src\n")
+    (goto-char (point-min))
+    (re-search-forward "begin_src")
+    (let (calls)
+      (cl-letf (((symbol-function 'find-file)
+                 (lambda (f &rest _) (push (list 'same f) calls)))
+                ((symbol-function 'find-file-other-window)
+                 (lambda (f &rest _) (push (list 'other f) calls))))
+        (devops-visit-file '(4))
+        (devops-visit-file nil))
+      (should (equal (nreverse calls)
+                     '((other "/srv/one/foo.txt") (same "/srv/one/foo.txt")))))))
+
 ;;; Noweb (README: secrets via <<NAME()>>)
 
 (ert-deftest devops-tangle-noweb-executes-block-test ()
@@ -1845,6 +1931,22 @@ override (issue #14)."
   (should (equal (devops--ghostty-command "/ssh:example.com:/srv/app")
                  '("ghostty" "-e" "ssh" "-t" "example.com"
                    "cd /srv/app && $SHELL"))))
+
+(ert-deftest devops--ghostty-command-remote-port-home-test ()
+  "A TRAMP port becomes ssh -p, and a leading ~ is left for the shell."
+  (should (equal (devops--ghostty-command "/ssh:u@h#2222:~/app")
+                 '("ghostty" "-e" "ssh" "-t" "-p" "2222" "u@h"
+                   "cd ~/app && $SHELL")))
+  (should (equal (devops--ghostty-command "/ssh:u@h:~")
+                 '("ghostty" "-e" "ssh" "-t" "u@h" "cd ~ && $SHELL"))))
+
+(ert-deftest devops--shell-quote-dir-test ()
+  "Quote a directory, keeping a leading ~ or ~USER unquoted."
+  (should (equal (devops--shell-quote-dir "/srv/my app") "/srv/my\\ app"))
+  (should (equal (devops--shell-quote-dir "~/my app") "~/my\\ app"))
+  (should (equal (devops--shell-quote-dir "~deploy/app") "~deploy/app"))
+  (should (equal (devops--shell-quote-dir "~") "~"))
+  (should (equal (devops--shell-quote-dir "~a b") "\\~a\\ b")))
 
 (ert-deftest devops--ghostel-buffer-name-test ()
   "Each target gets its own ghostel terminal, local or remote."
