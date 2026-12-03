@@ -256,11 +256,34 @@ If there is more than one target, use `completing-read', allowing the
 user to select one."
   (cdr (devops--heading-target)))
 
+(defun devops--header-args-with-dir (args dir)
+  "Return the header arguments string ARGS with its :dir set to DIR.
+ARGS may be nil.  A :dir already in ARGS is replaced; the other header
+arguments are kept as written.  ARGS is split the way
+`org-babel-parse-header-arguments' splits it."
+  (let* ((raw (and (org-string-nw-p args)
+                   (org-babel-balanced-split args '((32 9) . 58))))
+         (kept (seq-remove
+                (lambda (arg)
+                  (or (string-empty-p arg)
+                      (string-match-p "\\`:dir\\(?:[ \t]\\|\\'\\)" arg)))
+                (mapcar #'org-trim
+                        (and raw
+                             (cons (car raw)
+                                   (mapcar (lambda (r) (concat ":" r))
+                                           (cdr raw))))))))
+    (string-join (append kept (list (concat ":dir " dir))) " ")))
+
 (defun devops-set-header-args-from-tags ()
-  "Set :header-args: :dir from the current heading's tag and #+TARGET mappings."
+  "Set :dir in :header-args: from the heading's tag and #+TARGET mappings.
+The property's other header arguments are kept.  Signal a `user-error'
+when the heading has no target."
   (interactive)
-  (let ((dir (devops--heading-target-dir)))
-    (org-entry-put nil "header-args" (format ":dir %s" dir))))
+  (let ((dir (or (devops--heading-target-dir)
+                 (user-error "No target for this heading"))))
+    (org-entry-put nil "header-args"
+                   (devops--header-args-with-dir
+                    (org-entry-get nil "header-args") dir))))
 
 (defconst devops--target-none-values '(nil "nil" "none")
   "Values of a :target header argument that mean \"no target\".
@@ -816,9 +839,12 @@ argument.  SOURCE-BUF must be an `org-mode' buffer."
 (defun devops--tangle-paths ()
   "Return a list of file paths expanded with each target.
 A block that opted out with `:target nil' names one local file, resolved
-like any other path in this buffer, rather than one file per target."
-  (let* ((params (nth 2 (org-babel-get-src-block-info)))
-         (path (cdr (assq :tangle params))))
+like any other path in this buffer, rather than one file per target.
+Header arguments are read without evaluating :var references, so
+working out a path never runs another block; a Lisp :tangle value is
+still evaluated, as tangling would."
+  (let* ((params (nth 2 (org-babel-get-src-block-info 'no-eval)))
+         (path (org-babel-read (cdr (assq :tangle params)))))
     (cond
      ((or (not path)
           (member path '("no" "yes"))
@@ -837,17 +863,26 @@ like any other path in this buffer, rather than one file per target."
 If the block tangles to several files, prompt for one; with prefix
 ARG, visit it in another window."
   (interactive "P")
-  (let ((paths (devops--tangle-paths)))
+  (let* ((paths (devops--tangle-paths))
+         (file (if (cdr paths)
+                   (completing-read "Visit: " paths nil t)
+                 (car paths))))
     (cond
-     ((= 1 (length paths))
-      (find-file (car paths)))
-     ((> (length paths) 1)
-      (let ((chosen-file (completing-read "Visit: " paths nil t)))
-        (if arg
-            (find-file-other-window chosen-file)
-          (find-file chosen-file))))
+     ((not file)
+      (message "No tangle paths found."))
+     (arg
+      (find-file-other-window file))
      (t
-      (message "No tangle paths found.")))))
+      (find-file file)))))
+
+(defun devops--shell-quote-dir (dir)
+  "Quote DIR for a shell, leaving a leading ~ or ~USER for it to expand."
+  (if (and (string-match "\\`~[[:alnum:]._-]*" dir)
+           (eq (aref (concat dir "/") (match-end 0)) ?/))
+      (let ((rest (substring dir (match-end 0))))
+        (concat (match-string 0 dir)
+                (and (org-string-nw-p rest) (shell-quote-argument rest))))
+    (shell-quote-argument dir)))
 
 (defun devops--ghostty-command (dir &optional env-vars)
   "Return a ghostty command line opening a shell in DIR.
@@ -867,16 +902,18 @@ is an alist of (NAME . VALUE) exported in that shell."
                (tramp-vec (tramp-dissect-file-name dir))
                (user (tramp-file-name-user tramp-vec))
                (host (tramp-file-name-host tramp-vec))
+               (port (tramp-file-name-port tramp-vec))
                (remote-dir (tramp-file-name-localname tramp-vec))
                (ssh-target (if user (concat user "@" host) host))
                (remote-cmd (string-join
                             (delq nil
                                   (list
-                                   (concat "cd " (shell-quote-argument remote-dir))
+                                   (concat "cd " (devops--shell-quote-dir remote-dir))
                                    env-exports
                                    shell))
                             " && ")))
-          `("ghostty" "-e" "ssh" "-t" ,ssh-target ,remote-cmd))
+          `("ghostty" "-e" "ssh" "-t" ,@(and port (list "-p" port))
+            ,ssh-target ,remote-cmd))
       (if env-exports
           `("ghostty" ,(concat "--working-directory=" dir) "-e" "bash" "-c" ,(concat env-exports " && exec $SHELL"))
         `("ghostty" ,(concat "--working-directory=" dir))))))
