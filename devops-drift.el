@@ -146,7 +146,9 @@ heading at point (mirroring `devops-tangle').  Return (LOCAL-ROOT . ENTRIES)
 where ENTRIES are the plists of `devops-drift--tangle-heading', each with
 :status and :detail added.  Unlike tangling to a remote, a drift check is
 read-only, so a failing target yields an `error' entry instead of aborting.
-The caller owns LOCAL-ROOT and must delete it.
+The caller owns LOCAL-ROOT and must delete it.  If the check itself
+signals, for example because a noweb block fails, LOCAL-ROOT is deleted
+before the error propagates.
 
 Runs under `devops-with-sync', for the same reason tangling does: a
 comparison needs the real output of an executed noweb block, not the
@@ -155,24 +157,31 @@ placeholder an async evaluation returns."
     (devops-with-sync
       (let ((spec (devops--tangle-spec all))
             (root (make-temp-file "devops-drift-" t))
-            (entries nil))
-        (dolist (e spec)
-          (setq entries
-                (append entries
-                        (devops-drift--tangle-heading
-                         source-buf (plist-get e :heading-pos)
-                         (plist-get e :tag) (plist-get e :target) root))))
-        ;; Several blocks may append to one tangled file; one entry each.
-        (setq entries (seq-uniq entries
-                                (lambda (a b)
-                                  (equal (plist-get a :local)
-                                         (plist-get b :local)))))
-        (dolist (entry entries)
-          (let ((status (devops-drift--status (plist-get entry :local)
-                                              (plist-get entry :remote))))
-            (plist-put entry :status (car status))
-            (plist-put entry :detail (cdr status))))
-        (cons root entries)))))
+            (entries nil)
+            (done nil))
+        (unwind-protect
+            (progn
+              (dolist (e spec)
+                (setq entries
+                      (append entries
+                              (devops-drift--tangle-heading
+                               source-buf (plist-get e :heading-pos)
+                               (plist-get e :tag) (plist-get e :target) root))))
+              ;; Several blocks may append to one tangled file; one entry each.
+              (setq entries (seq-uniq entries
+                                      (lambda (a b)
+                                        (equal (plist-get a :local)
+                                               (plist-get b :local)))))
+              (dolist (entry entries)
+                (let ((status (devops-drift--status (plist-get entry :local)
+                                                    (plist-get entry :remote))))
+                  (plist-put entry :status (car status))
+                  (plist-put entry :detail (cdr status))))
+              (setq done t)
+              (cons root entries))
+          ;; Nobody else will ever see ROOT if the check didn't finish.
+          (unless done
+            (delete-directory root t)))))))
 
 ;;; Noninteractive API
 
@@ -411,6 +420,11 @@ reflects the latest check only."
 (defvar-local devops-drift--all nil
   "Non-nil if this report covers all headings, not just one.")
 
+(defvar-local devops-drift--heading nil
+  "Marker at the heading a single-heading report checks, or nil.
+Reverting the report checks this heading again, wherever point has
+moved to in the source buffer since.")
+
 (defvar-local devops-drift--root nil
   "Temp directory holding this report's tangled files.")
 
@@ -428,7 +442,7 @@ reflects the latest check only."
 against its target.  \\[devops-drift-report-visit] jumps to the source
 block, \\[devops-drift-report-ediff] runs ediff against the remote,
 \\[devops-drift-report-diff] shows a diff, and \\[revert-buffer]
-re-runs the check."
+re-runs the check for the headings the report was made for."
   (setq tabulated-list-format [("Status" 8 t) ("Tag" 12 t) ("Remote" 48 t)])
   (setq tabulated-list-padding 2)
   (tabulated-list-init-header)
@@ -460,8 +474,14 @@ re-runs the check."
   (devops-drift--cleanup)
   (unless (buffer-live-p devops-drift--source-buffer)
     (user-error "Source buffer is gone"))
-  (let ((result (devops-drift--check devops-drift--source-buffer
-                                     devops-drift--all)))
+  (let* ((source devops-drift--source-buffer)
+         (heading devops-drift--heading)
+         (all devops-drift--all)
+         (result (with-current-buffer source
+                   (save-excursion
+                     (when heading
+                       (goto-char heading))
+                     (devops-drift--check source all)))))
     (setq devops-drift--root (car result))
     (setq tabulated-list-entries (devops-drift--report-rows (cdr result)))
     (devops-drift--decorate-source devops-drift--source-buffer (cdr result))))
@@ -514,6 +534,12 @@ With prefix ARG, check every target-tagged heading in the buffer."
                   (lambda () (devops-drift--check source arg))
                   (lambda (result)
                     (mapcar #'devops-drift--entry-data (cdr result)))))
+         ;; Inserting type, so a heading inserted right above this one
+         ;; leaves the marker on this one.
+         (heading (unless arg
+                    (save-excursion
+                      (org-back-to-heading t)
+                      (copy-marker (point) t))))
          (buf (get-buffer-create "*Drift Report*")))
     (devops-drift--decorate-source source (cdr result))
     (with-current-buffer buf
@@ -524,6 +550,7 @@ With prefix ARG, check every target-tagged heading in the buffer."
       (devops-drift-report-mode)
       (setq devops-drift--source-buffer source
             devops-drift--all arg
+            devops-drift--heading heading
             devops-drift--root (car result))
       (setq tabulated-list-entries (devops-drift--report-rows (cdr result)))
       (tabulated-list-print))

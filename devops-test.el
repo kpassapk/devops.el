@@ -2463,6 +2463,67 @@ afterwards), in an org buffer visiting the formatted text."
         (kill-buffer report)
         (should-not (file-directory-p root))))))
 
+(ert-deftest devops-drift-report-revert-same-heading-test ()
+  "Reverting a single-heading report checks that heading again.
+Not whichever heading point has moved to in the source buffer since."
+  (devops-test--with-local-target target
+    (devops-test--with-org
+        (format (concat "#+TARGET: %s (local)\n\n"
+                        "* One\t\t:local:\n\n"
+                        "#+begin_src txt :tangle a.txt\nAAA\n#+end_src\n\n"
+                        "* Two\t\t:local:\n\n"
+                        "#+begin_src txt :tangle b.txt\nBBB\n#+end_src\n\n"
+                        "* Notes\n")
+                target)
+      (let ((source (current-buffer))
+            (paths (lambda ()
+                     (mapcar (lambda (row) (plist-get (car row) :path))
+                             tabulated-list-entries))))
+        (goto-char (point-min))
+        (re-search-forward "^\\* One")
+        (devops-drift)
+        (let ((report (get-buffer "*Drift Report*")))
+          (unwind-protect
+              (progn
+                (with-current-buffer source
+                  (goto-char (point-min))
+                  (re-search-forward "^\\* Two")
+                  ;; A heading inserted above doesn't move it either.
+                  (save-excursion
+                    (goto-char (point-min))
+                    (re-search-forward "^\\* One")
+                    (beginning-of-line)
+                    (insert "* Zero\t\t:local:\n")))
+                (with-current-buffer report
+                  (revert-buffer)
+                  (should (equal (funcall paths) '("a.txt"))))
+                ;; Point on a heading with no target is no error either.
+                (with-current-buffer source
+                  (goto-char (point-max)))
+                (with-current-buffer report
+                  (revert-buffer)
+                  (should (equal (funcall paths) '("a.txt")))))
+            (when (buffer-live-p report) (kill-buffer report))))))))
+
+(ert-deftest devops-drift-check-error-leaves-no-temp-tree-test ()
+  "A drift check that signals midway removes its temp tangle tree."
+  (devops-test--with-local-target target
+    (devops-test--with-org
+        (format (concat "#+TARGET: %s (local)\n\n"
+                        "* Deploy\t\t:local:\n\n"
+                        "#+name: boom\n"
+                        "#+begin_src emacs-lisp\n(error \"boom\")\n#+end_src\n\n"
+                        "#+begin_src txt :tangle a.txt :noweb yes\n"
+                        "<<boom()>>\n#+end_src\n")
+                target)
+      (let ((org-confirm-babel-evaluate nil)
+            (before (directory-files temporary-file-directory
+                                     nil "\\`devops-drift-")))
+        (should-error (devops-drift-all (current-buffer)))
+        (should (equal before
+                       (directory-files temporary-file-directory
+                                        nil "\\`devops-drift-")))))))
+
 (defun devops-test--indicator-overlays (pos)
   "Return drift indicator overlays on the line containing POS."
   (save-excursion
