@@ -60,6 +60,8 @@
 (require 'ob-lob)
 (require 'project)
 
+(declare-function devops--target-link-resolve "devops" (link))
+
 (defvar devops--lob-project-registry nil
   "Alist of (ROOT-STRING . (SYMBOL...)) for loaded project LOB tools.")
 
