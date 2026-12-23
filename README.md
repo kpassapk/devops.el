@@ -357,6 +357,20 @@ Turn on `devops-lob-mode`, and opening any file in a project that has `tools.org
 (devops-lob-mode 1)
 ```
 
+### Tools per heading
+
+A heading can name its own tool files. Org accumulates `:TOOLS+:` down the outline; children inherit and siblings get nothing:
+
+```org
+* Deploy
+:PROPERTIES:
+:TOOLS:   [[target:forge:tools.org]]
+:TOOLS+:  [[target:devops_el:tools.org]]
+:END:
+```
+
+Files load in order and the last one wins. A `#+call:` looks in named blocks of the buffer, then these tools, then the global Library of Babel. Files are re-read only when their modification time changes (`devops-lob-clear-cache` forces it). Needs `devops-lob-mode`.
+
 ### tools.org commands
 
 | Command                           | Description                                       |

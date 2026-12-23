@@ -37,6 +37,21 @@
 ;;
 ;; `devops-lob-tool-blocks' lists what is loaded.
 ;;
+;; A heading can also name its own tools in a property, which Org
+;; accumulates down the outline (`:TOOLS+:' adds, children inherit):
+;;
+;;   :PROPERTIES:
+;;   :TOOLS:   [[target:forge:tools.org]]
+;;   :TOOLS+:  [[target:devops_el:tools.org]]
+;;   :END:
+;;
+;; Files load in the order written and the last one wins on a name.  A
+;; `#+call:' there looks first in the buffer's named blocks, then in
+;; these tools, then in the global Library of Babel.  Each heading
+;; gets its own table; the global library is never touched.  A file is
+;; read again only when its modification time changes.  This works while
+;; `devops-lob-mode' is on.
+;;
 ;; This file doesn't need `devops-mode'.  With it on, a `#+call:' under a
 ;; tagged heading runs on that heading's target like any other block.
 
@@ -140,9 +155,13 @@ from any org file in the project; see `devops-lob-load-project-tools'.
 Remote files are skipped."
   :global t
   :group 'devops
-  (if devops-lob-mode
-      (add-hook 'find-file-hook #'devops--lob-maybe-load-on-find-file)
-    (remove-hook 'find-file-hook #'devops--lob-maybe-load-on-find-file)))
+  (cond
+   (devops-lob-mode
+    (add-hook 'find-file-hook #'devops--lob-maybe-load-on-find-file)
+    (advice-add 'org-babel-lob--src-info :around #'devops--lob-src-info-advice))
+   (t
+    (remove-hook 'find-file-hook #'devops--lob-maybe-load-on-find-file)
+    (advice-remove 'org-babel-lob--src-info #'devops--lob-src-info-advice))))
 
 ;;;###autoload
 (defun devops-lob-tool-blocks (&optional regexp)
@@ -162,6 +181,68 @@ the entries whose name matches it."
                         (or (null regexp)
                             (string-match-p regexp (symbol-name (car entry)))))
                       org-babel-library-of-babel)))
+
+;;; Per-heading tools (:TOOLS: / :TOOLS+:)
+
+(defvar devops--lob-file-cache (make-hash-table :test #'equal)
+  "Map a tools file name to (MTIME . ENTRIES), ENTRIES a LOB alist.")
+
+(defun devops--lob-file-entries (file)
+  "Return the LOB entries of named src blocks in FILE, cached by mtime.
+Entries are not added to `org-babel-library-of-babel'."
+  (let* ((mtime (file-attribute-modification-time (file-attributes file)))
+         (hit (gethash file devops--lob-file-cache)))
+    (unless mtime
+      (user-error "Tools file not readable: %s" file))
+    (if (and hit (equal (car hit) mtime))
+        (cdr hit)
+      (let* ((devops--lob-loading t)
+             (org-babel-library-of-babel nil))
+        (org-babel-lob-ingest file)
+        (puthash file (cons mtime org-babel-library-of-babel)
+                 devops--lob-file-cache)
+        org-babel-library-of-babel))))
+
+(defun devops--lob-tool-files ()
+  "Return the tools files named by :TOOLS: and :TOOLS+: at point, in order."
+  (let ((value (org-entry-get nil "TOOLS" t))
+        files)
+    (when value
+      (with-temp-buffer
+        (insert value)
+        (goto-char (point-min))
+        (while (re-search-forward
+                "\\[\\[\\(?:target:\\([^]]+\\)\\|file:\\([^]]+\\)\\)\\]\\]" nil t)
+          (push (cons (match-string 1) (match-string 2)) files))))
+    (mapcar (lambda (f)
+              (if (car f)
+                  (devops--target-link-resolve (car f))
+                (expand-file-name (cdr f))))
+            (nreverse files))))
+
+(defun devops--lob-heading-table ()
+  "Return the LOB alist for the tools named at point; nil if none.
+Later files override earlier ones."
+  (let (table)
+    (dolist (file (devops--lob-tool-files))
+      (dolist (entry (devops--lob-file-entries file))
+        (setq table (cons entry (assq-delete-all (car entry) table)))))
+    (nreverse table)))
+
+(defun devops--lob-src-info-advice (orig ref &rest args)
+  "Call ORIG with the tools of the heading at point ahead of the global LOB."
+  (let ((table (and (derived-mode-p 'org-mode)
+                    (ignore-errors (devops--lob-heading-table)))))
+    (if table
+        (let ((org-babel-library-of-babel
+               (append table org-babel-library-of-babel)))
+          (apply orig ref args))
+      (apply orig ref args))))
+
+(defun devops-lob-clear-cache ()
+  "Forget every cached tools file."
+  (interactive)
+  (clrhash devops--lob-file-cache))
 
 (provide 'devops-lob)
 

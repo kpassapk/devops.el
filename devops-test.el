@@ -2651,4 +2651,81 @@ tools.org; with it off, nothing loads."
         (devops-lob-mode -1)
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+;;; devops-lob :TOOLS: property
+
+(defmacro devops-test--with-tools-files (spec &rest body)
+  "Bind each (VAR . CONTENT) in SPEC to a temp tools file, run BODY."
+  (declare (indent 1))
+  `(let ((devops--lob-file-cache (make-hash-table :test #'equal))
+         (org-babel-library-of-babel nil)
+         ,@(mapcar (lambda (x) `(,(car x) (make-temp-file "devops-tools-" nil ".org")))
+                   spec))
+     (unwind-protect
+         (progn
+           ,@(mapcar (lambda (x) `(with-temp-file ,(car x) (insert ,(cdr x)))) spec)
+           ,@body)
+       ,@(mapcar (lambda (x) `(delete-file ,(car x))) spec))))
+
+(defun devops-test--tool (name body)
+  (format "#+name: %s\n#+begin_src sh\n%s\n#+end_src\n" name body))
+
+(defun devops-test--info-body (name)
+  "Body of tool NAME as `org-babel-lob--src-info' finds it at point."
+  (nth 1 (org-babel-lob--src-info name)))
+
+(ert-deftest devops-lob-tools-property-order-test ()
+  "TOOLS+ accumulates, the last file wins, children inherit, siblings don't."
+  (devops-test--with-tools-files
+      ((a . (concat (devops-test--tool "t" "from-a") (devops-test--tool "only-a" "x")))
+       (b . (devops-test--tool "t" "from-b")))
+    (with-temp-buffer
+      (org-mode)
+      (insert (format "* P\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:TOOLS+: [[file:%s]]\n:END:\n** Child\n* Sibling\n" a b))
+      (devops-lob-mode 1)
+      (unwind-protect
+          (progn
+            (goto-char (point-min)) (re-search-forward "^\\*\\* Child")
+            (should (equal (devops--lob-tool-files) (list a b)))
+            (should (equal (devops-test--info-body "t") "from-b"))
+            (should (devops-test--info-body "only-a"))
+            (re-search-forward "^\\* Sibling")
+            (should-not (devops--lob-tool-files))
+            (should-not (devops-test--info-body "t"))
+            (should-not org-babel-library-of-babel))
+        (devops-lob-mode -1)))))
+
+(ert-deftest devops-lob-tools-precedence-test ()
+  "Buffer blocks beat heading tools, which beat the global LOB."
+  (devops-test--with-tools-files ((a . (concat (devops-test--tool "t" "tool")
+                                               (devops-test--tool "g" "tool-g"))))
+    (setq org-babel-library-of-babel
+          (list (cons 'g (list "sh" "global" nil "" nil nil nil nil))
+                (cons 'h (list "sh" "global-h" nil "" nil nil nil nil))))
+    (with-temp-buffer
+      (org-mode)
+      (insert (format "* P\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:END:\n#+name: t\n#+begin_src sh\nbuffer\n#+end_src\n" a))
+      (devops-lob-mode 1)
+      (unwind-protect
+          (progn
+            (goto-char (point-max))
+            (should (equal (devops-test--info-body "t") "buffer"))
+            (should (equal (devops-test--info-body "g") "tool-g"))
+            (should (equal (devops-test--info-body "h") "global-h")))
+        (devops-lob-mode -1)))))
+
+(ert-deftest devops-lob-tools-cache-test ()
+  "A tools file is read once until its mtime changes."
+  (devops-test--with-tools-files ((a . (devops-test--tool "t" "one")))
+    (let ((reads 0))
+      (cl-letf (((symbol-function 'org-babel-lob-ingest)
+                 (let ((orig (symbol-function 'org-babel-lob-ingest)))
+                   (lambda (f) (cl-incf reads) (funcall orig f)))))
+        (devops--lob-file-entries a)
+        (devops--lob-file-entries a)
+        (should (= reads 1))
+        (with-temp-file a (insert (devops-test--tool "t" "two")))
+        (set-file-times a (time-add (current-time) 5))
+        (should (equal (nth 1 (cdr (assq 't (devops--lob-file-entries a)))) "two"))
+        (should (= reads 2))))))
+
 (provide 'devops-test)
