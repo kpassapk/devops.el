@@ -1,0 +1,70 @@
+#+TITLE: Tools
+#+CATEGORY: work
+#+TARGET: devops_el ~/src/github.com/kpassapk/devops.el
+#+TARGET: forge ~/src/github.com/atomstream/forge
+
+* TODO Load tools                                                 :devops_el:
+:PROPERTIES:
+:BRANCH:   load-tools
+:BASE:     main
+:REPO:     ~/src/github.com/kpassapk/devops.el
+:ID:       C11E317C-A8B5-426A-8379-0C062E3C99BC
+:END:
+
+** Pain / opportunity
+
+- It's hard to type out complex blocks
+- If I use AI assitance, I end up with very long blocks that are hard to review
+  - If they are hard to review, it's hard to catch errors
+- I would like to use =devops.el= as a shell replacement
+  - Quickly type and execute
+- =devops.el= can be even better than a shell
+  - I can have tools that are relevant to a target or context
+    - for example, server tools in server targets, infra tools in an infra repository target
+    - I can use elisp in tools to pick up things from the document, and it's laid out right there
+    
+** Problem
+
+- org-babel doesn't have shell aliases, history, or autocompletion
+- If I use =#+call:=, I lose
+  - async
+  - session    
+  - =:results output=
+  - maybe more?
+- so I can't type =#+call=, the function name, then go
+- It leaves me with sync, which locks up Emacs
+
+Async _almost_ works. If I write:
+
+#+begin_src sh
+  #+call: something() :session foo :async yes
+#+end_src
+
+The UUID gets printed, the block executes in the background, but the result does not go in the buffer.
+
+** Proposal
+
+*** Async
+
+- =#+call= should work like =#+begin_src= in devops.el, as far as async.
+- Possibly an improvement to Emacs itself. Fix in this package, then I will try to contribute it to Emacs.
+  
+*** Loading
+:PROPERTIES:
+:TOOLS:   [[target:forge:tools.org]]
+:TOOLS+:  [[target:devops_el:tools.org]]
+:END:
+
+Tools should load from headings like above. Loading should be in order, last one wins.
+This can replace the current implicit loading of tools.org
+
+I use [[https://github.com/kpassapk/ob-call-capf][ob-call-capf]] for completion. I would like to write =#+call=, =<TAB>=, then see the candidate blocks.
+
+Precedence
+1. Named blocks in this buffer
+2. =TOOLS= property blocks
+3. global LOB
+   
+Load tools into separate tables, so that other headings can use a different combination of tools.
+
+Cache tools so this doesn't get very slow. (Can we reuse org babel's =:cache yes=?
