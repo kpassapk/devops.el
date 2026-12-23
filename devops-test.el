@@ -1590,9 +1590,8 @@ UUID inside the caller's freshly inserted result."
 
 (ert-deftest devops-session-async-call-reference-test ()
   "A `#+call:' whose argument names a block gets its output, not a placeholder.
-The call line itself runs synchronously -- `devops--session-declared-p'
-counts a Library of Babel INFO as declared -- but resolving `name=name'
-goes through `org-babel-ref-resolve' and executes the `name' block with
+The call line itself runs async, and its result is inserted when it
+arrives.  Resolving `name=name' goes through `org-babel-ref-resolve' and executes the `name' block with
 point on it, where the advice injects `:async'.  The same happens when
 the called block's own `:var' names a block that the call does not
 override (issue #14)."
@@ -1611,11 +1610,51 @@ override (issue #14)."
                       target)
             (goto-char (point-min))
             (re-search-forward "^#\\+call")
-            (let ((org-confirm-babel-evaluate nil))
-              (should (equal (org-trim (org-ctrl-c-ctrl-c)) "hi Kyle"))))
+            (let ((org-confirm-babel-evaluate nil)
+                  (deadline (+ (float-time) 30)))
+              (org-ctrl-c-ctrl-c)
+              (while (and (< (float-time) deadline)
+                          (not (save-excursion
+                                 (goto-char (point-min))
+                                 (re-search-forward "^: hi Kyle$" nil t))))
+                (accept-process-output nil 0.2))
+              (goto-char (point-min))
+              (should (re-search-forward "^: hi Kyle$" nil t))))
         (when-let* ((buf (get-buffer "devops:/srv/app/")))
           (let ((kill-buffer-query-functions nil))
             (kill-buffer buf)))))))
+
+(ert-deftest devops-session-async-call-line-test ()
+  "A bare `#+call:' runs async on the target, and its result reaches the buffer.
+Org looks for the owner of an async UUID among src blocks only, so the
+placeholder of a call line stayed for good."
+  (let ((devops-enable-session-async t))
+    (devops-test--with-local-target target
+      (unwind-protect
+          (devops-test--with-org
+              (format (concat "#+TARGET: %s (local)\n\n"
+                              "* Run\t\t:local:\n\n"
+                              "#+name: say\n"
+                              "#+begin_src sh :results output\necho async-call\n#+end_src\n\n"
+                              "#+call: say()\n")
+                      target)
+            (goto-char (point-min))
+            (re-search-forward "^#\\+call")
+            (let ((org-confirm-babel-evaluate nil)
+                  (deadline (+ (float-time) 30)))
+              (org-ctrl-c-ctrl-c)
+              (should (get-buffer (devops--session-name target)))
+              (while (and (< (float-time) deadline)
+                          (not (save-excursion
+                                 (goto-char (point-min))
+                                 (re-search-forward "^: async-call$" nil t))))
+                (accept-process-output nil 0.2))
+              (goto-char (point-min))
+              (should (re-search-forward "^: async-call$" nil t))
+              (goto-char (point-min))
+              (should (re-search-forward "^#\\+RESULTS:" nil t))))
+        (let ((kill-buffer-query-functions nil))
+          (mapc #'kill-buffer (devops--pool-buffers target)))))))
 
 (ert-deftest devops-goto-session-test ()
   "`devops-goto-session' pops to the heading's session buffer."

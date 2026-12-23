@@ -90,6 +90,7 @@
 (require 'comint)  ; comint-check-proc
 (require 'org)
 (require 'org-element)  ; org-element-property / org-element-at-point
+(require 'ob-comint)
 (require 'ob-tangle)    ; advised below: org-babel-tangle-collect-blocks
 (require 'tramp)  ; tramp-tramp-file-p / tramp-dissect-file-name etc. are used
                   ; below; autoloaded interactively but not under `emacs -Q'.
@@ -314,17 +315,39 @@ the first would have.  Nothing is started."
   (or (mapcar #'buffer-name (devops--pool-buffers target))
       (list (devops--session-name target))))
 
+(defun devops--call-user-header-args ()
+  "Return the header arguments a `#+call:' line at point decides, or nil.
+That is the call's own, and those of the named block in this buffer it
+calls.  Org's defaults, and a library block's, are left out."
+  (let* ((datum (org-element-context))
+         (own (org-babel-parse-header-arguments
+               (or (org-element-property :inside-header datum) "")
+               'no-eval))
+         (name (org-element-property :call datum))
+         (named (and name
+                     (save-excursion
+                       (when-let* ((pos (org-babel-find-named-block name)))
+                         (goto-char pos)
+                         (devops--user-header-args
+                          (car (org-babel-get-src-block-info 'no-eval))))))))
+    (append own named)))
+
 (defun devops--user-header-args (lang)
   "Return the header arguments written on the src block at point.
+On a `#+call:' line, those the call line and its block write.
 Org's defaults, global and for language LANG, are left out."
-  (let* ((sym (and lang (intern-soft
-                         (concat "org-babel-default-header-args:" lang))))
-         (lang-default (and sym (boundp sym) sym)))
-    (cl-progv (cons 'org-babel-default-header-args
-                    (and lang-default (list lang-default)))
-        nil
-      (and (derived-mode-p 'org-mode)
-           (nth 2 (org-babel-get-src-block-info 'no-eval))))))
+  (if (and (derived-mode-p 'org-mode)
+           (memq (org-element-type (org-element-context))
+                 '(babel-call inline-babel-call)))
+      (devops--call-user-header-args)
+    (let* ((sym (and lang (intern-soft
+                           (concat "org-babel-default-header-args:" lang))))
+           (lang-default (and sym (boundp sym) sym)))
+      (cl-progv (cons 'org-babel-default-header-args
+                      (and lang-default (list lang-default)))
+          nil
+        (and (derived-mode-p 'org-mode)
+             (nth 2 (org-babel-get-src-block-info 'no-eval)))))))
 
 (defun devops--session-declared-p (params block-params lang)
   "Non-nil when the block, not org, decided its `:session'.
@@ -462,6 +485,47 @@ prompt reads the terminal, not standard input, and still works."
           ,params ,@rest)
       args)))
 
+(defvar devops--async-call-pos nil
+  "Position of the `#+call:' line whose async result is being inserted.
+Set by `devops--find-call-for-async' when it finds the line.")
+
+(defun devops--find-call-for-async (fn uuid-or-tmpfile)
+  "Advise `org-babel-comint-async--find-src' (FN, UUID-OR-TMPFILE).
+Org looks for the owner of an async result among src blocks only.  When
+it finds none, accept a `#+call:' line whose result holds the UUID, and
+leave point on it."
+  (or (funcall fn uuid-or-tmpfile)
+      (progn
+        (setq devops--async-call-pos nil)
+        (goto-char (point-min))
+        (when (search-forward uuid-or-tmpfile nil t)
+          (let ((uuid-pos (point))
+                (case-fold-search t))
+            (when (and (re-search-backward "^[ \t]*#\\+call:" nil t)
+                       (eq (org-element-type (org-element-context))
+                           'babel-call))
+              (let ((call (point))
+                    (result (org-babel-where-is-src-block-result)))
+                (when result
+                  (save-excursion
+                    (goto-char result)
+                    (let ((el (org-element-context)))
+                      (when (and (>= uuid-pos (org-element-property :begin el))
+                                 (< uuid-pos (org-element-property :end el)))
+                        (setq devops--async-call-pos call))))
+                  (when devops--async-call-pos
+                    (goto-char call)
+                    t)))))))))
+
+(defun devops--call-info-at-point (fn &rest args)
+  "Advise `org-babel-get-src-block-info' (FN, ARGS) for an async call result.
+On the `#+call:' line `devops--find-call-for-async' found, return the
+call's info, so that Org can insert the result."
+  (or (apply fn args)
+      (and devops--async-call-pos
+           (= (point) devops--async-call-pos)
+           (org-babel-lob-get-info))))
+
 (defun devops--resolve-ref-sync (fn &rest args)
   "Run `org-babel-ref-resolve' (FN with ARGS) under `devops-with-sync'."
   (devops-with-sync
@@ -513,9 +577,16 @@ are any.  Return FN's value."
         (advice-add 'org-babel-ref-resolve :around
                     #'devops--resolve-ref-sync)
         (advice-add 'org-babel-sh-evaluate :filter-args
-                    #'devops--detach-stdin))
+                    #'devops--detach-stdin)
+        (advice-add 'org-babel-comint-async--find-src :around
+                    #'devops--find-call-for-async)
+        (advice-add 'org-babel-get-src-block-info :around
+                    #'devops--call-info-at-point))
     (advice-remove 'org-babel-execute-src-block #'devops--execute-on-target)
     (advice-remove 'org-babel-sh-evaluate #'devops--detach-stdin)
+    (advice-remove 'org-babel-comint-async--find-src
+                   #'devops--find-call-for-async)
+    (advice-remove 'org-babel-get-src-block-info #'devops--call-info-at-point)
     (advice-remove 'org-babel-ref-resolve #'devops--resolve-ref-sync)))
 
 (defun devops--heading-sessions ()
