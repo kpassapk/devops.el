@@ -3,12 +3,12 @@
 #+TARGET: devops_el ~/src/github.com/kpassapk/devops.el
 #+TARGET: forge ~/src/github.com/atomstream/forge
 
-* TODO Load tools                                                 :devops_el:
+* Tool improvements                                               :devops_el:
 :PROPERTIES:
-:BRANCH:   load-tools
-:BASE:     main
-:REPO:     ~/src/github.com/kpassapk/devops.el
 :ID:       C11E317C-A8B5-426A-8379-0C062E3C99BC
+:END:
+:LOGBOOK:
+CLOCK: [2026-12-23 Wed 08:25]--[2026-12-23 Wed 08:53] =>  0:28
 :END:
 
 ** Pain / opportunity
@@ -29,7 +29,6 @@
 - If I use =#+call:=, I lose
   - async
   - session    
-  - =:results output=
   - maybe more?
 - so I can't type =#+call=, the function name, then go
 - It leaves me with sync, which locks up Emacs
@@ -68,3 +67,41 @@ Precedence
 Load tools into separate tables, so that other headings can use a different combination of tools.
 
 Cache tools so this doesn't get very slow. (Can we reuse org babel's =:cache yes=?
+
+** Validation
+
+Checked in the sandbox with Emacs 31.1 / Org 9.8.7 and =devops.el= at =main= (batch runs, local targets only).
+
+*** Problem
+- Confirmed: =#+call: something() :session foo :async yes= leaves the UUID in =#+RESULTS:= for good. The same headers on a src block work.
+  - Cause is in Org: =org-babel-comint-async--find-src= looks for the UUID's owner only among src blocks and inline src blocks, never =#+call:= lines.
+- Confirmed: under =devops-mode= with =devops-enable-session-async=, a bare =#+call:= gets =:dir= from its heading's target but no =:session= or =:async=, so it runs sync and blocks Emacs.
+  - Cause is in devops.el: =devops--session-declared-p= reads the block at point, finds none on a call line, and treats =:session none= as the user's choice.
+
+*** Proposal
+- Async: feasible here. A prototype that advises =--find-src= to accept call lines, and reads their info with =org-babel-lob-get-info=, put the result in the buffer.
+- =:TOOLS:= / =:TOOLS+:= accumulate as written, in order, and children inherit them; a sibling heading gets nothing.
+- "Last one wins" is what =org-babel-lob-ingest= already does.
+- Precedence 1 and 3 are Org's own (buffer first, then LOB). 2 fits in between by binding a per-heading table in front of the global one during the call.
+- Elisp in a tool's =:var= is evaluated at the call site: =(org-entry-get nil "BRANCH" 1)= in a tool returned the calling heading's branch.
+- =:cache yes= cannot be reused: it caches a block's result, not the reading of a file. Cache on the tools file's modification time instead.
+
+* TODO Tool loading                                               :devops_el:
+:PROPERTIES:
+:BRANCH:   tool-loading
+:BASE:     main
+:REPO:     ~/src/github.com/kpassapk/devops.el
+:ID:       3B67B12C-6D0E-4927-ABB4-2D11FE4040C7
+:END:
+
+Implement [[*Tool improvements]], loading part
+
+* TODO Async tool calling                                         :devops_el:
+:PROPERTIES:
+:BRANCH:   async-tool-calling
+:BASE:     main
+:REPO:     ~/src/github.com/kpassapk/devops.el
+:ID:       EC323C1D-8BAF-4AC0-BEEC-D744FABFFF07
+:END:
+
+Implement [[*Tool improvements]], async tool calling part
