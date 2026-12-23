@@ -57,6 +57,7 @@
 
 ;;; Code:
 
+(require 'org)
 (require 'ob-lob)
 (require 'project)
 
