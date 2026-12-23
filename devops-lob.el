@@ -26,9 +26,7 @@
 ;;
 ;;   #+call: deploy(env="prod")
 ;;
-;; Turn on `devops-lob-mode' and opening any local file in a project
-;; with a tools.org at its root loads those blocks into the Library of
-;; Babel.  Or load them by hand:
+;; Nothing loads on its own.  Load a project's tools.org by hand:
 ;;
 ;; - `devops-lob-load-project-tools'    load the current project's tools.org
 ;; - `devops-lob-unload-project-tools'  remove them again
@@ -74,16 +72,9 @@
         (push (intern name) names)))
     (nreverse names)))
 
-(defvar devops--lob-loading nil
-  "Non-nil while a tools.org load is in progress.
-Reading tools.org visits it, which fires `find-file-hook' before the
-project is registered; without this guard `devops-lob-mode' would
-re-enter the load and register the project twice.")
-
 (defun devops--lob-do-load (root tools-file)
   "Ingest TOOLS-FILE and register entry names under ROOT."
-  (let* ((devops--lob-loading t)
-         (names (devops--lob-names-in-file tools-file)))
+  (let ((names (devops--lob-names-in-file tools-file)))
     (org-babel-lob-ingest tools-file)
     (push (cons root names) devops--lob-project-registry)
     (message "devops: loaded %d LOB entries from %s" (length names) tools-file)))
@@ -137,34 +128,15 @@ re-enter the load and register the project twice.")
   (setq devops--lob-project-registry nil)
   (message "devops: all project LOB entries unloaded"))
 
-(defun devops--lob-maybe-load-on-find-file ()
-  "Load tools.org for the current project if not yet loaded.
-Called from `find-file-hook' while `devops-lob-mode' is on.
-Skips TRAMP remote paths."
-  (when (and (not devops--lob-loading)
-             (not (file-remote-p default-directory)))
-    (when-let* ((proj (project-current nil))
-                (root (project-root proj))
-                (file (expand-file-name "tools.org" root)))
-      (when (and (file-readable-p file)
-                 (not (assoc root devops--lob-project-registry)))
-        (devops--lob-do-load root file)))))
-
 ;;;###autoload
 (define-minor-mode devops-lob-mode
-  "Load a project's tools.org into the Library of Babel on opening a file.
-The named src blocks of tools.org at the project root become callable
-from any org file in the project; see `devops-lob-load-project-tools'.
-Remote files are skipped."
+  "Look up `#+call:' tools named by :TOOLS: and :TOOLS+: properties.
+See the Commentary.  Nothing is loaded from the project unasked."
   :global t
   :group 'devops
-  (cond
-   (devops-lob-mode
-    (add-hook 'find-file-hook #'devops--lob-maybe-load-on-find-file)
-    (advice-add 'org-babel-lob--src-info :around #'devops--lob-src-info-advice))
-   (t
-    (remove-hook 'find-file-hook #'devops--lob-maybe-load-on-find-file)
-    (advice-remove 'org-babel-lob--src-info #'devops--lob-src-info-advice))))
+  (if devops-lob-mode
+      (advice-add 'org-babel-lob--src-info :around #'devops--lob-src-info-advice)
+    (advice-remove 'org-babel-lob--src-info #'devops--lob-src-info-advice)))
 
 ;;;###autoload
 (defun devops-lob-tool-blocks (&optional regexp)
@@ -199,8 +171,7 @@ Entries are not added to `org-babel-library-of-babel'."
       (user-error "Tools file not readable: %s" file))
     (if (and hit (equal (car hit) mtime))
         (cdr hit)
-      (let* ((devops--lob-loading t)
-             (org-babel-library-of-babel nil))
+      (let ((org-babel-library-of-babel nil))
         (org-babel-lob-ingest file)
         (puthash file (cons mtime org-babel-library-of-babel)
                  devops--lob-file-cache)

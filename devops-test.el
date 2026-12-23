@@ -2631,26 +2631,6 @@ isolated so tests never touch real state.  Everything is removed after."
         (should (equal (nth 1 entry) "sh"))
         (should (eq (caar (nth 2 entry)) :var))))))
 
-(ert-deftest devops-lob-auto-load-on-find-file-test ()
-  "With `devops-lob-mode' on, opening a file in a project loads its
-tools.org; with it off, nothing loads."
-  (devops-test--with-project root devops-test--tools-org
-    (let ((file (expand-file-name "notes.txt" root))
-          buf)
-      (with-temp-file file (insert "hi\n"))
-      (unwind-protect
-          (progn
-            (devops-lob-mode -1)
-            (setq buf (find-file-noselect file))
-            (should-not devops--lob-project-registry)
-            (kill-buffer buf)
-            (devops-lob-mode 1)
-            (setq buf (find-file-noselect file))
-            (should (assq 'deploy org-babel-library-of-babel))
-            (should (= 1 (length devops--lob-project-registry))))
-        (devops-lob-mode -1)
-        (when (buffer-live-p buf) (kill-buffer buf))))))
-
 ;;; devops-lob :TOOLS: property
 
 (defmacro devops-test--with-tools-files (spec &rest body)
