@@ -26,7 +26,7 @@ make clean           # remove .elc
 ```
 
 Run `make compile` and `make test` before calling something done. CI runs
-the suite on Emacs 30.1.
+the suite on Emacs 31.1.
 
 `make` puts batch Emacs under a watchdog (`perl -e 'alarm shift; exec
 @ARGV' N`), because ERT in batch mode can hang on a stdin prompt or a loop.
@@ -36,11 +36,10 @@ in preference to the edited source.
 
 ## Compatibility
 
-- `Package-Requires: ((emacs "30.1"))`, so the baseline is the Org 9.7
+- `Package-Requires: ((emacs "31.1"))`, so the baseline is the Org 9.8
   bundled with it. Your local Org may be newer, so a test passing locally
-  doesn't prove it runs on 9.7. Check any Org function you call against
-  Emacs 30.1's `lisp/org`. For example, `org-base-buffer-file-name` only
-  exists in later versions.
+  doesn't prove it runs on 9.8. Check any Org function you call against
+  Emacs 31.1's `lisp/org`.
 - `(require 'tramp)` is explicit because tests run under `emacs -Q`, where
   the autoloads aren't enough.
 
