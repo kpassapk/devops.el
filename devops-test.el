@@ -2694,18 +2694,127 @@ isolated so tests never touch real state.  Everything is removed after."
         (devops-lob-mode -1)))))
 
 (ert-deftest devops-lob-tools-cache-test ()
-  "A tools file is read once until its mtime changes."
+  "A tools file is read once until its mtime or size changes."
   (devops-test--with-tools-files ((a . (devops-test--tool "t" "one")))
-    (let ((reads 0))
-      (cl-letf (((symbol-function 'org-babel-lob-ingest)
-                 (let ((orig (symbol-function 'org-babel-lob-ingest)))
+    (let ((reads 0)
+          (time (time-add (current-time) 5)))
+      (cl-letf (((symbol-function 'devops--lob-read-file)
+                 (let ((orig (symbol-function 'devops--lob-read-file)))
                    (lambda (f) (cl-incf reads) (funcall orig f)))))
         (devops--lob-file-entries a)
         (devops--lob-file-entries a)
         (should (= reads 1))
         (with-temp-file a (insert (devops-test--tool "t" "two")))
-        (set-file-times a (time-add (current-time) 5))
+        (set-file-times a time)
         (should (equal (nth 1 (cdr (assq 't (devops--lob-file-entries a)))) "two"))
-        (should (= reads 2))))))
+        (should (= reads 2))
+        ;; Same mtime, another size.
+        (with-temp-file a (insert (devops-test--tool "t" "three")))
+        (set-file-times a time)
+        (should (equal (nth 1 (cdr (assq 't (devops--lob-file-entries a)))) "three"))
+        (should (= reads 3))))))
+
+(defmacro devops-test--with-tools-buffer (text &rest body)
+  "Run BODY in an Org buffer holding TEXT, with `devops-lob-mode' on."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (org-mode)
+     (insert ,text)
+     (goto-char (point-min))
+     (devops-lob-mode 1)
+     (unwind-protect
+         (let ((org-confirm-babel-evaluate nil))
+           ,@body)
+       (devops-lob-mode -1))))
+
+(defun devops-test--call (name)
+  "Run the `#+call:' to NAME in the buffer and return its result."
+  (goto-char (point-min))
+  (re-search-forward (format "^#\\+call: %s" (regexp-quote name)))
+  (org-babel-execute-src-block nil (org-babel-lob-get-info)
+                               '((:results . "silent"))))
+
+(ert-deftest devops-lob-tools-broken-file-test ()
+  "A tools file that cannot be read is an error, not a fall through."
+  (devops-test--with-tools-files ((a . (devops-test--tool "t" "tool")))
+    (setq org-babel-library-of-babel
+          (list (cons 't (list "sh" "global" nil "" nil nil nil nil))))
+    (devops-test--with-tools-buffer
+        (format "* P\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:TOOLS+: [[file:%s.missing]]\n:END:\n" a a)
+      (goto-char (point-max))
+      (should-error (devops-test--info-body "t") :type 'user-error))))
+
+(ert-deftest devops-lob-tools-link-forms-test ()
+  "A link may have a description or a search; a value with no link is an error."
+  (devops-test--with-tools-files ((a . (devops-test--tool "t" "tool")))
+    (devops-test--with-tools-buffer
+        (format "* D\n:PROPERTIES:\n:TOOLS: [[file:%s][my tools]] [[file:%s::*Deploy]]\n:END:\n* Plain\n:PROPERTIES:\n:TOOLS: %s\n:END:\n" a a a)
+      (re-search-forward "^\\* D")
+      (should (equal (devops--lob-tool-files) (list a a)))
+      (should (equal (devops-test--info-body "t") "tool"))
+      (re-search-forward "^\\* Plain")
+      (should-error (devops--lob-tool-files) :type 'user-error))))
+
+(ert-deftest devops-lob-tools-target-link-test ()
+  "A target: link resolves through the buffer's #+TARGET."
+  (devops-test--with-tools-files ((a . (devops-test--tool "t" "tool")))
+    (devops-test--with-tools-buffer
+        (format "#+TARGET: box %s\n* P\n:PROPERTIES:\n:TOOLS: [[target:box:%s]]\n:END:\n"
+                (file-name-directory a) (file-name-nondirectory a))
+      (goto-char (point-max))
+      (should (equal (devops--lob-tool-files) (list a))))))
+
+(ert-deftest devops-lob-tools-lazy-test ()
+  "The tools files are not looked at for a name the buffer has."
+  (devops-test--with-tools-buffer
+      (concat "* P\n:PROPERTIES:\n:TOOLS: [[file:/nonexistent/tools.org]]\n:END:\n"
+              "#+name: local\n#+begin_src emacs-lisp\n(+ 1 2)\n#+end_src\n\n"
+              "#+name: user\n#+begin_src emacs-lisp :var v=local()\n(* v 2)\n#+end_src\n\n"
+              "#+call: local()\n\n#+call: user()\n")
+    (should (equal (devops-test--call "local") 3))
+    (should (equal (devops-test--call "user") 6))
+    (goto-char (point-max))
+    (should-error (devops-test--info-body "absent") :type 'user-error)))
+
+(ert-deftest devops-lob-tools-tool-uses-tool-test ()
+  "A tool finds another tool, in a :var and in a noweb reference."
+  (devops-test--with-tools-files
+      ((a . (concat
+             "#+name: version\n#+begin_src emacs-lisp\n\"1.2\"\n#+end_src\n\n"
+             "#+name: deploy\n#+begin_src emacs-lisp :var v=version()\n(concat \"deploy \" v)\n#+end_src\n\n"
+             "#+name: woven\n#+begin_src emacs-lisp :noweb yes\n(concat \"woven \" <<version>>)\n#+end_src\n")))
+    (devops-test--with-tools-buffer
+        (format "* P\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:END:\n#+call: deploy()\n\n#+call: woven()\n\n#+name: mine\n#+begin_src emacs-lisp :var v=version()\n(concat \"mine \" v)\n#+end_src\n\n#+call: mine()\n* Sibling\n#+call: other()\n" a)
+      (should (equal (devops-test--call "deploy") "deploy 1.2"))
+      (should (equal (devops-test--call "woven") "woven 1.2"))
+      (should (equal (devops-test--call "mine") "mine 1.2"))
+      (should-not org-babel-library-of-babel))))
+
+(ert-deftest devops-lob-tools-call-position-test ()
+  "A call uses the tools of its own heading, wherever point is."
+  (devops-test--with-tools-files ((a . (devops-test--tool "t" "from-a"))
+                                  (b . (devops-test--tool "t" "from-b")))
+    (devops-test--with-tools-buffer
+        (format "* A\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:END:\n#+call: t()\n* B\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:END:\n" a b)
+      (re-search-forward "^#\\+call")
+      (let ((call (org-element-at-point)))
+        (goto-char (point-max))
+        (should (equal (nth 1 (org-babel-lob-get-info call)) "from-a"))
+        (should (equal (devops-test--info-body "t") "from-b"))))))
+
+(ert-deftest devops-lob-tools-read-from-disk-test ()
+  "A tools file is read as saved, not from a buffer visiting it."
+  (devops-test--with-tools-files ((a . (devops-test--tool "t" "saved")))
+    (let ((buf (find-file-noselect a)))
+      (unwind-protect
+          (progn
+            (with-current-buffer buf
+              (goto-char (point-min))
+              (search-forward "saved")
+              (replace-match "unsaved"))
+            (should (equal (nth 1 (cdr (assq 't (devops--lob-file-entries a))))
+                           "saved")))
+        (with-current-buffer buf (set-buffer-modified-p nil))
+        (kill-buffer buf)))))
 
 (provide 'devops-test)

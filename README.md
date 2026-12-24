@@ -369,7 +369,9 @@ A heading can name its own tool files. Org accumulates `:TOOLS+:` down the outli
 :END:
 ```
 
-Files load in order and the last one wins. A `#+call:` looks in named blocks of the buffer, then these tools, then the global Library of Babel. Files are re-read only when their modification time changes (`devops-lob-clear-cache` forces it). Needs `devops-lob-mode`.
+A link is `[[target:TAG:PATH]]` or `[[file:PATH]]`, with or without a description. Files load in order and the last one wins. A `#+call:` looks in named blocks of the buffer, then these tools, then the global Library of Babel, and so do `:var` and noweb references, so a tool can use another tool. A call uses the tools of the heading it is written under.
+
+The tools files are only looked at for a name the buffer does not have. They are read from disk as saved (unsaved edits in a buffer don't count), and re-read only when their modification time or size changes (`devops-lob-clear-cache` forces it). A file that cannot be read, or a `:TOOLS:` value with no link, is an error at the call rather than a silent fall through to the global library. Needs `devops-lob-mode`.
 
 ### tools.org commands
 
