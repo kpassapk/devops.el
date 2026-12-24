@@ -140,7 +140,8 @@
   (message "devops: all project LOB entries unloaded"))
 
 (defconst devops--lob-advice
-  '((org-babel-lob--src-info . devops--lob-src-info-advice)
+  '((org-babel-lob-get-info . devops--lob-get-info-advice)
+    (org-babel-lob--src-info . devops--lob-src-info-advice)
     (org-babel-ref-resolve . devops--lob-ref-resolve-advice)
     (org-babel-expand-noweb-references . devops--lob-noweb-advice))
   "The (FUNCTION . ADVICE) pairs `devops-lob-mode' puts in place.")
@@ -255,6 +256,22 @@ tools; signal a `user-error' when a tools file cannot be read."
           (dolist (entry (devops--lob-file-entries file))
             (setq table (cons entry (assq-delete-all (car entry) table))))))
       (nreverse table))))
+
+(defun devops--lob-get-info-advice (orig &optional datum &rest args)
+  "Call ORIG on DATUM and ARGS with the call's position bound.
+Bind `org-babel-current-src-block-location' to the position of the call
+DATUM (or the one at point), so that its tools are those of its own
+heading.  Org 9.8 binds it the same way; Org 9.7 does not."
+  (let* ((context (or datum (org-element-context)))
+         (type (org-element-type context)))
+    (if (memq type '(babel-call inline-babel-call))
+        (let ((org-babel-current-src-block-location
+               (org-element-property (if (eq type 'inline-babel-call)
+                                         :begin
+                                       :post-affiliated)
+                                     context)))
+          (apply orig context args))
+      (apply orig datum args))))
 
 (defun devops--lob-src-info-advice (orig ref &rest args)
   "Call ORIG on REF and ARGS; put the heading's tools before the global LOB.
