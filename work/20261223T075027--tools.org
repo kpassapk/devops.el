@@ -15,14 +15,18 @@ CLOCK: [2026-12-23 Wed 08:25]--[2026-12-23 Wed 08:53] =>  0:28
 
 - It's hard to type out complex blocks
 - If I use AI assitance, I end up with very long blocks that are hard to review
-  - If they are hard to review, it's hard to catch errors
+  - If they are hard to review
+    - it's hard to catch errors
+    - it could lead to security issue
+- I would like to have versioned "trusted" blocks
+  - These could be invoked automatically when an agent requests it
 - I would like to use =devops.el= as a shell replacement
   - Quickly type and execute
 - =devops.el= can be even better than a shell
   - I can have tools that are relevant to a target or context
     - for example, server tools in server targets, infra tools in an infra repository target
     - I can use elisp in tools to pick up things from the document, and it's laid out right there
-    
+
 ** Problem
 
 - org-babel doesn't have shell aliases, history, or autocompletion
@@ -96,6 +100,274 @@ Checked in the sandbox with Emacs 31.1 / Org 9.8.7 and =devops.el= at =main= (ba
 
 Implement [[*Tool improvements]], loading part
 
+** Result
+Branch =tool-loading=, on =main=:
+- cd00022 lob: load tools per heading from :TOOLS: and :TOOLS+:
+- 0fb7ce5 lob: declare devops--target-link-resolve for the byte-compiler
+- b0e7e35 lob: require org
+- e27f40f lob: remove implicit project loading on find-file
+- 5d0dea3 lob: fix the review findings on per-heading tools (see Code review / Fixes)
+- d4e1c19 docs: devops-lob-mode no longer loads tools.org by itself
+
+What it does (in =devops-lob.el=, active while =devops-lob-mode= is on):
+- =:TOOLS:= / =:TOOLS+:= accumulate and are inherited; =[[target:TAG:PATH]]= and =[[file:PATH]]= links are accepted. Files load in order, last wins.
+- Lookup for =#+call:= is buffer named blocks, then the heading's tools, then the global LOB (advice on =org-babel-lob--src-info= binds a per-heading table in front of the global one; the global LOB is never modified).
+- Each file is cached by modification time (=devops-lob-clear-cache= forces a re-read). README documents it.
+
+The full ERT suite passes (171 tests, 3 new) and =devops-lob.el= byte-compiles with warnings as errors. Not run: =make= (not installed here), so I ran the equivalent emacs batch commands.
+
+Implicit loading is removed (e27f40f): no find-file hook, so =devops-lob-mode= now only turns on the per-heading lookup. The manual =devops-lob-load-project-tools= commands remain; say if those should go too. The auto-load test was deleted (170 tests pass).
+
+** Land
+
+#+name: land_3B67B12C
+#+begin_src sh
+  aa bundle land --apply --id=3B67B12C
+#+end_src
+
+#+RESULTS:
+#+begin_example
+== tool-loading (new)
+e27f40f lob: remove implicit project loading on find-file
+b0e7e35 lob: require org
+0fb7ce5 lob: declare devops--target-link-resolve for the byte-compiler
+moved tool-loading: (new) -> e27f40f
+#+end_example
+
+** Check out
+
+#+begin_src sh
+  aa bundle checkout --id=3B67B12C
+#+end_src
+
+#+RESULTS:
+: /Users/kyle/src/github.com/kpassapk/devops.el_tool-loading
+
+#+TARGET: checkout_3B67B12C ~/src/github.com/kpassapk/devops.el_tool-loading
+
+** Try                                                   :checkout_3B67B12C:
+
+
+Steps to try =tool-loading= from the checkout. Run them in order. Nothing here touches the repo; the tools file goes to =/tmp= on the host.
+
+*** 2. Run the ERT tests
+
+Read-only; batch Emacs against the checkout's code, only the lob tests.
+
+#+name: try-ert
+#+begin_src sh
+  emacs -Q --batch -L . -l devops.el -l devops-lob.el -l devops-test.el \
+    --eval '(ert-run-tests-batch-and-exit "lob")' 2>&1 | tail -15
+#+end_src
+
+#+RESULTS: try-ert
+#+begin_example
+passed   7/10  devops-lob-tools-precedence-test (0.003224 sec)
+2 source blocks added to Library of Babel
+1 source block added to Library of Babel
+   passed   8/10  devops-lob-tools-property-order-test (0.005789 sec)
+2 source blocks added to Library of Babel
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-U6gfl1/tools.org
+devops: all project LOB entries unloaded
+   passed   9/10  devops-lob-unload-all-test (0.059884 sec)
+2 source blocks added to Library of Babel
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/tools.org
+devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/
+   passed  10/10  devops-lob-unload-project-tools-test (0.055138 sec)
+
+Ran 10 tests, 10 results as expected, 0 unexpected (2026-12-24 12:33:44-0600, 0.968486 sec)
+#+end_example
+
+*** 3. Write a throwaway tools file
+
+Writes =/tmp/try-tools.org= on the host (two tools, one with a =:var=).
+
+#+name: try-write-tools
+#+begin_src sh :results silent
+  cat > /tmp/try-tools.org <<'TOOLS'
+  ,#+name: try-hello
+  ,#+begin_src sh :var who="world"
+  echo "hello $who (from try-tools.org v1)"
+  ,#+end_src
+
+  ,#+name: try-where
+  ,#+begin_src sh
+  pwd
+  ,#+end_src
+  TOOLS
+#+end_src
+
+*** 4. Load the checkout's code and turn the mode on
+
+Loads =devops.el= and =devops-lob.el= from the checkout into your running Emacs (this replaces the installed copies for this session) and enables =devops-lob-mode=. 
+
+#+name: try-enable
+#+begin_src emacs-lisp :results silent
+  (let ((d (expand-file-name "~/src/github.com/kpassapk/devops.el_tool-loading/")))
+    (load-file (concat d "devops.el"))
+    (load-file (concat d "devops-lob.el")))
+  (devops-lob-mode 1)
+  #+end_src
+
+Does the global LOB have =try-hello=?
+
+#+begin_src elisp
+  (list devops-lob-mode (and (assq 'try-hello org-babel-library-of-babel) t))
+#+end_src
+
+#+RESULTS:
+| t | nil |
+
+✅ =devops-lob-mode= is loaded and =try-hello= is not in the global LOB
+
+*** 5. Call a tool through a heading's =:TOOLS:=
+
+The heading below names the file with a =file:= link.
+
+**** Heading with tools
+:PROPERTIES:
+:TOOLS:    [[file:/tmp/try-tools.org]]
+:END:
+
+#+call: try-hello(who="try")
+
+#+RESULTS:
+: hello try (from try-tools.org v1)
+
+✅ I was able to run the tool
+
+***** Child heading inherits
+
+#+call: try-where()
+
+#+RESULTS:
+: /Users/kyle/src/github.com/kpassapk/devops.el_tool-loading
+
+✅ The tool is still there, from the parent heading.
+
+**** Sibling heading without tools
+
+Expect nothing: no result and no error. Org silently ignores a =#+call:= whose name it cannot find (plain Org does the same), so an empty result is what shows the tools did not leak to siblings.
+
+#+call: try-hello(who="sibling")
+
+
+*** 6. Edit the file and see the cache refresh
+
+Changes the tools file (new mtime).
+
+#+name: try-edit-tools
+#+begin_src sh
+  sed -i.bak 's/v1/v2/' /tmp/try-tools.org && grep v2 /tmp/try-tools.org
+#+end_src
+
+#+RESULTS: try-edit-tools
+: echo "hello $who (from try-tools.org v2)"
+
+#+call: try-hello()
+
+**** Heading
+:PROPERTIES:
+:TOOLS:    [[file:/tmp/try-tools.org]]
+:END:
+
+#+call: try-hello(who="try")
+
+#+RESULTS:
+: hello try (from try-tools.org v2)
+
+*** 7. Clean up
+
+Removes the two files from step 3 and 6.
+
+#+name: try-cleanup
+#+begin_src sh
+  rm -f /tmp/try-tools.org /tmp/try-tools.org.bak && echo removed
+#+end_src
+
+#+RESULTS: try-cleanup
+: removed
+
+** Code review
+
+Reviewed =origin/main...tool-loading= (e27f40f). Findings 1, 2 and 6 are reproduced in batch Emacs here; the rest are from reading the code and Org's =ob-lob.el=, =ob-ref.el=, =ob-core.el=, not run.
+
+Important:
+1. *A broken =:TOOLS:= entry fails silently* (=devops-lob.el:209=, reproduced). The advice wraps the table build in =ignore-errors=, so a missing file or unknown target tag drops the whole heading table and the call falls through to the global LOB. With a global tool of the same name, that one runs instead, with no warning. One bad file also discards the good files on the same heading.
+2. *A tool cannot use another tool* (=devops-lob.el:211=, reproduced). The heading table is bound only around the name lookup. =:var v=version()= and noweb references are resolved later, against the global LOB: a =deploy= tool with =:var v=version()= fails with "Reference `version' not found in this buffer". This worked with the old global loading.
+3. *=[[target:...]]= needs =devops.el= loaded* (=devops-lob.el:193=). There is only a =declare-function=, no =require=; without =devops.el= the void-function error is swallowed by the same =ignore-errors=.
+4. *Stale cache under a fresh mtime* (=devops-lob.el:175=). =org-babel-lob-ingest= reads through =find-file-noselect=, so if =tools.org= is open in a buffer that is out of date with disk, the old text is ingested and cached under the new mtime. It can also prompt "changed on disk; reread?" in the middle of a call.
+5. *Every call stats every tools file first* (=devops-lob.el:208=). The table is built before the buffer is searched, so with a TRAMP target each =#+call:= (and each one during export) goes to the remote host, even when the block is in this buffer.
+6. *Links with a description are ignored* (=devops-lob.el:188=, reproduced). =[[file:tools.org][my tools]]= yields no files and no message; a =::search= suffix would be kept as part of the file name.
+7. *Tools come from where point is, not from the call* (=devops-lob.el:208=). When a =#+call:= names another named =#+call:= under a different heading, the inner lookup uses that heading's tools.
+
+Minor:
+8. A file rewritten twice within one mtime tick (coarse on remote file systems) is not re-read (=devops-lob.el:172=).
+9. =devops.el:51= Commentary and =AGENTS.md:14= still say =devops-lob-mode= loads a project's =tools.org=; it no longer does.
+
+Suggested order if fixing: 1 and 3 together (drop =ignore-errors=, require =devops=), then 2 and 7 together (bind the table for the whole execution, computed at the call's position), then 6, 4, 5.
+
+*** Fixes
+
+All nine are fixed in 5d0dea3 and d4e1c19, handed off (tip d4e1c19; land it again, then push). Nothing was rewritten.
+
+1. A tools file that cannot be read, an unknown target tag, or a =:TOOLS:= value with no link is an error at the call. No fall through to the global LOB.
+2. A tool can use another tool: =:var= and noweb references see the heading's tools.
+3. =devops.el= is loaded when a =target:= link has to be resolved.
+4. Tools files are read from disk into a temporary buffer, never through a buffer visiting them. Unsaved edits to a tools file do not count until saved.
+5. The tools files are only looked at for a name the buffer does not have. Exception: a block whose body has noweb references looks at them every time.
+6. Links may have a description or a =::search= suffix (the suffix is dropped).
+7. A call uses the tools of the heading it is written under, wherever point is. A named call that another call refers to uses its own heading's tools, not the outer call's: I chose that because Org takes such a call's header arguments from its own heading too. Say if you want the outer call's tools instead.
+8. The cache key is modification time and size.
+9. =devops.el= Commentary, =AGENTS.md= and README updated.
+
+The CI failure on the PR was checkdoc at =devops-lob.el:207=, a miss of mine in cd00022 (I had not run checkdoc); fixed in 5d0dea3.
+
+Ran here on Emacs 31.1: the full ERT suite (177 tests, 8 new, all pass), checkdoc (clean) and byte-compile with warnings as errors (clean). Not run: Emacs 30.1, which CI uses.
+
+One limit to know: while a =:var= or noweb reference is being resolved under a heading with tools, the tools are bound in front of the global LOB, so a block that is run as part of that reference and ingests into the global LOB loses the change.
+
+** Video
+
+#+call: rec-start()
+
+#+call: rec-upload()
+: Video ID: b8QH3wUNudk
+
+** Push
+
+#+call: git-push()
+
+#+RESULTS:
+: branch 'tool-loading' set up to track 'origin/tool-loading'.
+
+** PR
+
+#+call: pr-create()
+
+#+RESULTS:
+https://github.com/kpassapk/devops.el/pull/50
+
+** Comment
+:PROPERTIES:
+:VIDEO_ID: b8QH3wUNudk
+:END:
+
+#+call: pr-comment-video()
+
+#+RESULTS:
+: https://github.com/kpassapk/devops.el/pull/50#issuecomment-8043443955
+** Land PR fixes
+
+PR reviewer made some changes.
+
+#+call: land_3B67B12C()
+
+#+call: git-push()
+
+#+RESULTS:
+: branch 'tool-loading' set up to track 'origin/tool-loading'.
+
 * TODO Async tool calling                                         :devops_el:
 :PROPERTIES:
 :BRANCH:   async-tool-calling
@@ -105,3 +377,100 @@ Implement [[*Tool improvements]], loading part
 :END:
 
 Implement [[*Tool improvements]], async tool calling part
+
+** Result
+Branch =async-tool-calling=, on =main=:
+- 0310699 Run #+call: lines async on a target, and insert their result
+
+Two fixes in =devops.el=:
+- =devops--user-header-args= now reads a call line's own headers plus those of the named block it calls, so a bare =#+call:= gets =:session= and =:async= injected instead of counting as "declared".
+- =devops-mode= advises =org-babel-comint-async--find-src= to accept a =#+call:= line owning the UUID, and =org-babel-get-src-block-info= to return the call's info there, so the result lands in the buffer. Advice is removed when the mode is off.
+
+Tests: added =devops-session-async-call-line-test=; =devops-session-async-call-reference-test= now waits for the async result (the call used to run sync). Full ERT suite passes (169/169) and byte-compile is clean; =make= is not installed here, so I ran the same batch Emacs command directly.
+
+Limits: only named blocks in the same buffer count as declaring =:session=; library blocks are not looked at. The advice relies on Org-private =org-babel-comint-async--find-src=. Loading and caching of tools are not done in this task.
+
+Follow-up on =async-tool-calling=:
+- add a =tools.org= at the repo root with a demo tool, =disk-usage(path)= (=du -sh=). Loading checked in batch: =devops-lob-load-project-tools= picks it up as =disk-usage=. Try =#+call: disk-usage(path="/var")= under a tagged heading.
+Handed off again; land with the same block.
+
+** Land
+
+#+name: land_EC323C1D
+#+begin_src sh
+  aa bundle land --apply --id=EC323C1D
+#+end_src
+
+#+RESULTS:
+: == async-tool-calling (new)
+: 0310699 Run #+call: lines async on a target, and insert their result
+: 
+:  devops-test.el | 49 ++++++++++++++++++++++++++++++++++++++++++++-----
+:  devops.el      | 89 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++---------
+:  2 files changed, 124 insertions(+), 14 deletions(-)
+: 
+: moved async-tool-calling: (new) -> 0310699
+
+** Check out
+
+#+begin_src sh
+aa bundle checkout --id=EC323C1D
+#+end_src
+
+#+RESULTS:
+: /Users/kyle/src/github.com/kpassapk/devops.el_async-tool-calling
+
+#+TARGET: checkout_EC323C1D ~/src/github.com/kpassapk/devops.el_async-tool-calling
+
+** Try                                                   :checkout_EC323C1D:
+
+#+name: reload_devops
+#+begin_src emacs-lisp :results silent
+(let ((dir (file-name-as-directory
+            (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling"))))
+  (when (bound-and-true-p devops-mode) (devops-mode -1))
+  (load-file (concat dir "devops.el"))
+  (load-file (concat dir "devops-lob.el"))
+  (devops-mode 1)
+  (with-current-buffer (find-file-noselect (concat dir "devops.el"))
+    (devops-lob-load-project-tools))
+  (message "devops.el reloaded from %s" dir))
+#+end_src
+
+#+call: land_EC323C1D()
+
+#+RESULTS:
+: == async-tool-calling (ff)
+: 3832ccf Add tools.org with a demo disk-usage tool
+: 
+:  tools.org | 17 +++++++++++++++++
+:  1 file changed, 17 insertions(+)
+: 
+: moved async-tool-calling: 0310699 -> 3832ccf
+
+#+call: land_EC323C1D()
+
+Added this block to tools.org
+
+#+RESULTS:
+: == async-tool-calling (ff)
+: 8224ed7 tools.org: add reload-devops tool
+: 
+:  tools.org | 18 ++++++++++++++++++
+:  1 file changed, 18 insertions(+)
+: 
+: moved async-tool-calling: 3832ccf -> 8224ed7
+
+#+begin_src sh
+cat tools.org
+#+end_src
+
+* TODO Remove Emacs 30 from CI                                        :forge:
+:PROPERTIES:
+:BRANCH:   remove-emacs-30-from-ci
+:BASE:     main
+:REPO:     ~/src/github.com/atomstream/forge
+:ID:       1E546410-C1CB-467A-9955-8D9D65AA31E5
+:END:
+
+I keep having CI failures on Emacs 30. 
