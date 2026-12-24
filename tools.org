@@ -15,3 +15,21 @@ heading's target.
 #+begin_src sh :var path="." :results output
 du -sh -- "$path" 2>/dev/null
 #+end_src
+
+* Development
+
+Reload the package from a checkout into the running Emacs, e.g.
+=#+call: reload-devops()=.  It redefines the package's functions, turns
+=devops-mode= back on and loads this file's tools.
+
+#+name: reload-devops
+#+begin_src emacs-lisp :var dir="~/src/github.com/kpassapk/devops.el_async-tool-calling" :results silent
+(let ((dir (file-name-as-directory (expand-file-name dir))))
+  (when (bound-and-true-p devops-mode) (devops-mode -1))
+  (load-file (concat dir "devops.el"))
+  (load-file (concat dir "devops-lob.el"))
+  (devops-mode 1)
+  (with-current-buffer (find-file-noselect (concat dir "devops.el"))
+    (devops-lob-load-project-tools))
+  (message "devops.el reloaded from %s" dir))
+#+end_src
