@@ -9,6 +9,9 @@
 (require 'devops-lob)
 (require 'devops-drift)
 
+;; Owned by ob-call-capf, which the suite does not load.
+(defvar ob-call-capf-entries-functions)
+
 (devops-mode 1)
 
 ;;; Helpers
@@ -2816,5 +2819,41 @@ isolated so tests never touch real state.  Everything is removed after."
                            "saved")))
         (with-current-buffer buf (set-buffer-modified-p nil))
         (kill-buffer buf)))))
+
+(ert-deftest devops-lob-capf-entries-test ()
+  "Completion gets the tools of the heading at point, and no others."
+  (devops-test--with-tools-files
+      ((a . (concat (devops-test--tool "t" "from-a") (devops-test--tool "only-a" "x")))
+       (b . (devops-test--tool "t" "from-b")))
+    (devops-test--with-tools-buffer
+        (format "* P\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:TOOLS+: [[file:%s]]\n:END:\n* Sibling\n" a b)
+      (re-search-forward "^:END:")
+      (let ((entries (devops-lob-capf-entries)))
+        (should (equal (sort (mapcar (lambda (e) (symbol-name (car e))) entries)
+                             #'string<)
+                       '("only-a" "t")))
+        (should (equal (nth 1 (cdr (assq 't entries))) "from-b")))
+      (re-search-forward "^\\* Sibling")
+      (should-not (devops-lob-capf-entries))
+      (should-not org-babel-library-of-babel))))
+
+(ert-deftest devops-lob-capf-entries-broken-file-test ()
+  "A tools file that cannot be read does not signal during completion."
+  (devops-test--with-tools-buffer
+      "* P\n:PROPERTIES:\n:TOOLS: [[file:/nonexistent/tools.org]]\n:END:\n"
+    (goto-char (point-max))
+    (should-not (devops-lob-capf-entries))))
+
+(ert-deftest devops-lob-capf-entries-hook-test ()
+  "`devops-lob-mode' adds the entries function to the hook and removes it."
+  (let (ob-call-capf-entries-functions)
+    (unwind-protect
+        (progn
+          (devops-lob-mode 1)
+          (should (memq #'devops-lob-capf-entries
+                        (default-value 'ob-call-capf-entries-functions))))
+      (devops-lob-mode -1))
+    (should-not (memq #'devops-lob-capf-entries
+                      (default-value 'ob-call-capf-entries-functions)))))
 
 (provide 'devops-test)

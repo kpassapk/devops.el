@@ -59,6 +59,10 @@
 ;; that names none, is an error when a name is looked up there.  This
 ;; works while `devops-lob-mode' is on.
 ;;
+;; The mode also puts `devops-lob-capf-entries' on
+;; `ob-call-capf-entries-functions', so that completion after `#+call:'
+;; can offer the heading's tools.  ob-call-capf is not required.
+;;
 ;; This file doesn't need `devops-mode', and loads devops.el only to
 ;; resolve a target: link.  With the mode on, a `#+call:' under a tagged
 ;; heading runs on that heading's target like any other block.
@@ -154,7 +158,10 @@ See the Commentary.  Nothing is loaded from the project unasked."
   (dolist (pair devops--lob-advice)
     (if devops-lob-mode
         (advice-add (car pair) :around (cdr pair))
-      (advice-remove (car pair) (cdr pair)))))
+      (advice-remove (car pair) (cdr pair))))
+  (if devops-lob-mode
+      (add-hook 'ob-call-capf-entries-functions #'devops-lob-capf-entries)
+    (remove-hook 'ob-call-capf-entries-functions #'devops-lob-capf-entries)))
 
 ;;;###autoload
 (defun devops-lob-tool-blocks (&optional regexp)
@@ -314,6 +321,18 @@ This is how a noweb reference finds a tool."
                               (string-match-p (org-babel-noweb-wrap)
                                               (or (nth 1 info) "")))
     (apply orig info args)))
+
+(defun devops-lob-capf-entries ()
+  "Return the LOB entries of the tools of the heading at point.
+They have the form of `org-babel-library-of-babel', for completion to
+offer; see `ob-call-capf-entries-functions'.  Return nil when there are
+no tools.  A tools file that cannot be read is reported with a message,
+not signalled, so that it does not break completion."
+  (condition-case err
+      (devops--lob-heading-table)
+    (error
+     (message "devops: no tools to complete: %s" (error-message-string err))
+     nil)))
 
 (defun devops-lob-clear-cache ()
   "Forget every cached tools file."

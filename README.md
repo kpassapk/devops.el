@@ -373,6 +373,8 @@ A link is `[[target:TAG:PATH]]` or `[[file:PATH]]`, with or without a descriptio
 
 The tools files are only looked at for a name the buffer does not have. They are read from disk as saved (unsaved edits in a buffer don't count), and re-read only when their modification time or size changes (`devops-lob-clear-cache` forces it). A file that cannot be read, or a `:TOOLS:` value with no link, is an error at the call rather than a silent fall through to the global library. Needs `devops-lob-mode`.
 
+For completion, the mode adds `devops-lob-capf-entries` to `ob-call-capf-entries-functions`. It returns the tools of the heading at point, so that [ob-call-capf](https://github.com/kpassapk/ob-call-capf) can offer them after `#+call:`. This needs a version of ob-call-capf that reads that variable.
+
 ### tools.org commands
 
 | Command                           | Description                                       |
