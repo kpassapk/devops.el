@@ -90,7 +90,7 @@ Checked in the sandbox with Emacs 31.1 / Org 9.8.7 and =devops.el= at =main= (ba
 - Elisp in a tool's =:var= is evaluated at the call site: =(org-entry-get nil "BRANCH" 1)= in a tool returned the calling heading's branch.
 - =:cache yes= cannot be reused: it caches a block's result, not the reading of a file. Cache on the tools file's modification time instead.
 
-* TODO Tool loading                                               :devops_el:
+* Tool loading                                                    :devops_el:
 :PROPERTIES:
 :BRANCH:   tool-loading
 :BASE:     main
@@ -465,12 +465,3 @@ Added this block to tools.org
 cat tools.org
 #+end_src
 
-* TODO Remove Emacs 30 from CI                                        :forge:
-:PROPERTIES:
-:BRANCH:   remove-emacs-30-from-ci
-:BASE:     main
-:REPO:     ~/src/github.com/atomstream/forge
-:ID:       1E546410-C1CB-467A-9955-8D9D65AA31E5
-:END:
-
-I keep having CI failures on Emacs 30. 
