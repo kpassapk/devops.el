@@ -114,10 +114,6 @@ What it does (in =devops-lob.el=, active while =devops-lob-mode= is on):
 - Lookup for =#+call:= is buffer named blocks, then the heading's tools, then the global LOB (advice on =org-babel-lob--src-info= binds a per-heading table in front of the global one; the global LOB is never modified).
 - Each file is cached by modification time (=devops-lob-clear-cache= forces a re-read). README documents it.
 
-The full ERT suite passes (171 tests, 3 new) and =devops-lob.el= byte-compiles with warnings as errors. Not run: =make= (not installed here), so I ran the equivalent emacs batch commands.
-
-Implicit loading is removed (e27f40f): no find-file hook, so =devops-lob-mode= now only turns on the per-heading lookup. The manual =devops-lob-load-project-tools= commands remain; say if those should go too. The auto-load test was deleted (170 tests pass).
-
 ** Land
 
 #+name: land_3B67B12C
@@ -147,10 +143,9 @@ moved tool-loading: (new) -> e27f40f
 
 ** Try                                                   :checkout_3B67B12C:
 
-
 Steps to try =tool-loading= from the checkout. Run them in order. Nothing here touches the repo; the tools file goes to =/tmp= on the host.
 
-*** 2. Run the ERT tests
+*** 1. Run the ERT tests
 
 Read-only; batch Emacs against the checkout's code, only the lob tests.
 
@@ -162,20 +157,20 @@ Read-only; batch Emacs against the checkout's code, only the lob tests.
 
 #+RESULTS: try-ert
 #+begin_example
-passed   7/10  devops-lob-tools-precedence-test (0.003224 sec)
+"deploy 1.2"
+"woven 1.2"
+"mine 1.2"
+   passed  15/17  devops-lob-tools-tool-uses-tool-test (0.001834 sec)
 2 source blocks added to Library of Babel
-1 source block added to Library of Babel
-   passed   8/10  devops-lob-tools-property-order-test (0.005789 sec)
-2 source blocks added to Library of Babel
-devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-U6gfl1/tools.org
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-oDCWIU/tools.org
 devops: all project LOB entries unloaded
-   passed   9/10  devops-lob-unload-all-test (0.059884 sec)
+   passed  16/17  devops-lob-unload-all-test (0.057199 sec)
 2 source blocks added to Library of Babel
-devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/tools.org
-devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/
-   passed  10/10  devops-lob-unload-project-tools-test (0.055138 sec)
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-jISEpK/tools.org
+devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-jISEpK/
+   passed  17/17  devops-lob-unload-project-tools-test (0.056057 sec)
 
-Ran 10 tests, 10 results as expected, 0 unexpected (2026-12-24 12:33:44-0600, 0.968486 sec)
+Ran 17 tests, 17 results as expected, 0 unexpected (2026-12-25 09:44:20-0600, 0.955627 sec)
 #+end_example
 
 *** 3. Write a throwaway tools file
@@ -424,19 +419,75 @@ aa bundle checkout --id=EC323C1D
 
 ** Try                                                   :checkout_EC323C1D:
 
-#+name: reload_devops
-#+begin_src emacs-lisp :results silent
-(let ((dir (file-name-as-directory
-            (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling"))))
-  (when (bound-and-true-p devops-mode) (devops-mode -1))
-  (load-file (concat dir "devops.el"))
-  (load-file (concat dir "devops-lob.el"))
-  (devops-mode 1)
-  (with-current-buffer (find-file-noselect (concat dir "devops.el"))
-    (devops-lob-load-project-tools))
-  (message "devops.el reloaded from %s" dir))
+*** 1. Run the ERT tests
+
+Read-only; batch Emacs against the checkout's code, only the lob tests.
+
+#+name: try-ert
+#+begin_src sh
+  emacs -Q --batch -L . -l devops.el -l devops-lob.el -l devops-test.el \
+    --eval '(ert-run-tests-batch-and-exit "lob")' 2>&1 | tail -15
 #+end_src
 
+#+RESULTS: try-ert
+#+begin_example
+passed   7/10  devops-lob-tools-precedence-test (0.003224 sec)
+2 source blocks added to Library of Babel
+1 source block added to Library of Babel
+   passed   8/10  devops-lob-tools-property-order-test (0.005789 sec)
+2 source blocks added to Library of Babel
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-U6gfl1/tools.org
+devops: all project LOB entries unloaded
+   passed   9/10  devops-lob-unload-all-test (0.059884 sec)
+2 source blocks added to Library of Babel
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/tools.org
+devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/
+   passed  10/10  devops-lob-unload-project-tools-test (0.055138 sec)
+
+Ran 10 tests, 10 results as expected, 0 unexpected (2026-12-24 12:33:44-0600, 0.968486 sec)
+#+end_example
+
+*** 3. Write a throwaway tools file
+
+Writes =/tmp/try-tools.org= on the host (two tools, one with a =:var=).
+
+#+name: try-write-tools
+#+begin_src sh :results silent
+  cat > /tmp/try-async.org <<'TOOLS'
+  ,#+name: try-sleep
+  ,#+begin_src sh
+  sleep 3 && echo "I overslept"
+  ,#+end_src
+  TOOLS
+#+end_src
+
+*** 4. Load the checkout's code and turn the mode on
+
+Loads =devops.el= and =devops-lob.el= from the checkout into your running Emacs (this replaces the installed copies for this session) and enables =devops-lob-mode=. 
+
+#+name: try-enable
+#+begin_src emacs-lisp :results silent
+  (let ((d (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling/")))
+    (load-file (concat d "devops.el")))
+  (devops-lob-mode 1)
+  #+end_src
+
+
+#+begin_src elisp
+  (list devops-lob-mode (and (assq 'try-async org-babel-library-of-babel) t))
+#+end_src
+
+*** 4. Try
+:PROPERTIES:
+:TOOLS:    [[file:/tmp/try-async.org]]
+:END:
+
+#+call: try-sleep()
+
+#+RESULTS:
+: I overslept
+
+** Land
 #+call: land_EC323C1D()
 
 #+RESULTS:
@@ -448,20 +499,19 @@ aa bundle checkout --id=EC323C1D
 : 
 : moved async-tool-calling: 0310699 -> 3832ccf
 
-#+call: land_EC323C1D()
+** Push
 
-Added this block to tools.org
+#+call: git-push()
 
 #+RESULTS:
-: == async-tool-calling (ff)
-: 8224ed7 tools.org: add reload-devops tool
-: 
-:  tools.org | 18 ++++++++++++++++++
-:  1 file changed, 18 insertions(+)
-: 
-: moved async-tool-calling: 3832ccf -> 8224ed7
+: branch 'async-tool-calling' set up to track 'origin/async-tool-calling'.
 
-#+begin_src sh
-cat tools.org
-#+end_src
+** PR
+
+#+call: pr-create()
+
+#+RESULTS:
+: https://github.com/kpassapk/devops.el/pull/51
+
+
 
