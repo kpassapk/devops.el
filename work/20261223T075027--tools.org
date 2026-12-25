@@ -389,6 +389,16 @@ Follow-up on =async-tool-calling=:
 - add a =tools.org= at the repo root with a demo tool, =disk-usage(path)= (=du -sh=). Loading checked in batch: =devops-lob-load-project-tools= picks it up as =disk-usage=. Try =#+call: disk-usage(path="/var")= under a tagged heading.
 Handed off again; land with the same block.
 
+
+Follow-up, calling a =:TOOLS:= block async (the =try-sleep= case):
+- 2af51e4 Run calls of :TOOLS: and library blocks async
+
+A bare =#+call:= to a tool ran sync, because Org's default =:session none= was taken as your choice. It now returns at once and the result replaces the placeholder. To keep a call sync, write =:session none= on the call, on the tool, or in the heading's =:header-args:=. A =:session none= on a block in the global library is not seen, so put it on the call.
+
+Checked in the sandbox: =try-sleep= returns in 0.0s and =I overslept= arrives after. The full suite passes (180/180), =make compile= and =make checkdoc= are clean. Not tried on a remote target.
+
+To try it, land again, then run =try-reload= under the last "Try".
+
 ** Land
 
 #+name: land_EC323C1D
@@ -463,19 +473,12 @@ Writes =/tmp/try-tools.org= on the host (two tools, one with a =:var=).
 
 *** 4. Load the checkout's code and turn the mode on
 
-Loads =devops.el= and =devops-lob.el= from the checkout into your running Emacs (this replaces the installed copies for this session) and enables =devops-lob-mode=. 
-
-#+name: try-enable
+#+name: load-checkout
 #+begin_src emacs-lisp :results silent
   (let ((d (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling/")))
     (load-file (concat d "devops.el")))
   (devops-lob-mode 1)
   #+end_src
-
-
-#+begin_src elisp
-  (list devops-lob-mode (and (assq 'try-async org-babel-library-of-babel) t))
-#+end_src
 
 *** 4. Try
 :PROPERTIES:
@@ -487,17 +490,7 @@ Loads =devops.el= and =devops-lob.el= from the checkout into your running Emacs 
 #+RESULTS:
 : I overslept
 
-** Land
-#+call: land_EC323C1D()
-
-#+RESULTS:
-: == async-tool-calling (ff)
-: 3832ccf Add tools.org with a demo disk-usage tool
-: 
-:  tools.org | 17 +++++++++++++++++
-:  1 file changed, 17 insertions(+)
-: 
-: moved async-tool-calling: 0310699 -> 3832ccf
+This call was sync
 
 ** Push
 
@@ -512,6 +505,52 @@ Loads =devops.el= and =devops-lob.el= from the checkout into your running Emacs 
 
 #+RESULTS:
 : https://github.com/kpassapk/devops.el/pull/51
+
+** Land
+
+#+begin_src sh
+aa bundle land --apply --id=EC323C1D
+#+end_src
+
+#+RESULTS:
+#+begin_example
+== async-tool-calling (ff)
+2af51e4 Run calls of :TOOLS: and library blocks async
+
+ README.md      |  2 ++
+ devops-lob.el  | 26 ++++++++++++++++++++++++++
+ devops-test.el | 76 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ devops.el      | 68 +++++++++++++++++++++++++++++++++++++++++++++++---------------------
+ 4 files changed, 151 insertions(+), 21 deletions(-)
+
+moved async-tool-calling: 0a0a010 -> 2af51e4
+#+end_example
+
+** Try :checkout_EC323C1D:
+
+#+call: load-checkout()
+
+*** Call the tool
+:PROPERTIES:
+:TOOLS:    [[file:/tmp/try-async.org]]
+:END:
+
+
+Emacs should stay usable; a UUID shows for 3 seconds, then =I overslept= replaces it.
+
+#+call: try-sleep()
+
+#+RESULTS:
+: I overslept
+
+** Push
+
+#+call: git-push()
+
+#+RESULTS:
+#+begin_example
+branch 'async-tool-calling' set up to track 'origin/async-tool-calling'.
+#+end_example
 
 
 
