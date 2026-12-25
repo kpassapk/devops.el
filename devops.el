@@ -316,31 +316,43 @@ the first would have.  Nothing is started."
   (or (mapcar #'buffer-name (devops--pool-buffers target))
       (list (devops--session-name target))))
 
-(defun devops--call-user-header-args ()
-  "Return the header arguments a `#+call:' line at point decides, or nil.
-That is the call's own, and those of the named block in this buffer it
-calls.  Org's defaults, and a library block's, are left out."
+(declare-function devops--lob-own-header-args "devops-lob" (name))
+
+(defun devops--call-line-p ()
+  "Non-nil when point is on a `#+call:' line or an inline call."
+  (and (derived-mode-p 'org-mode)
+       (memq (org-element-type (org-element-context))
+             '(babel-call inline-babel-call))))
+
+(defun devops--call-user-header-args (lang)
+  "Return the header arguments decided for the call at point, or nil.
+That is the call's own, those its heading sets for LANG, and those of
+the block it calls: a named block in this buffer, or else a tool from
+the heading's :TOOLS:.  Org's defaults are left out, and so is a block
+of the global library: Org keeps that merged with the defaults."
   (let* ((datum (org-element-context))
-         (own (org-babel-parse-header-arguments
-               (or (org-element-property :inside-header datum) "")
-               'no-eval))
          (name (org-element-property :call datum))
-         (named (and name
-                     (save-excursion
-                       (when-let* ((pos (org-babel-find-named-block name)))
-                         (goto-char pos)
-                         (devops--user-header-args
-                          (car (org-babel-get-src-block-info 'no-eval))))))))
-    (append own named)))
+         (pos (and name (org-babel-find-named-block name))))
+    (append
+     (org-babel-parse-header-arguments
+      (or (org-element-property :inside-header datum) "") 'no-eval)
+     (org-babel-parse-header-arguments
+      (or (org-element-property :end-header datum) "") 'no-eval)
+     (apply #'append (org-babel-params-from-properties lang 'no-eval))
+     (cond
+      (pos (save-excursion
+             (goto-char pos)
+             (devops--user-header-args
+              (car (org-babel-get-src-block-info 'no-eval)))))
+      ((and name (bound-and-true-p devops-lob-mode))
+       (devops--lob-own-header-args name))))))
 
 (defun devops--user-header-args (lang)
   "Return the header arguments written on the src block at point.
 On a `#+call:' line, those the call line and its block write.
 Org's defaults, global and for language LANG, are left out."
-  (if (and (derived-mode-p 'org-mode)
-           (memq (org-element-type (org-element-context))
-                 '(babel-call inline-babel-call)))
-      (devops--call-user-header-args)
+  (if (devops--call-line-p)
+      (devops--call-user-header-args lang)
     (let* ((sym (and lang (intern-soft
                            (concat "org-babel-default-header-args:" lang))))
            (lang-default (and sym (boundp sym) sym)))
@@ -359,7 +371,10 @@ LANG its language."
          (or (not (equal (cdr cell) "none"))
              (assq :session params)
              (let ((own (devops--user-header-args lang)))
-               (or (null own) (assq :session own)))))))
+               ;; No headers at all means no block was found to read, except
+               ;; on a call line: there it means nobody wrote any.
+               (or (and (null own) (not (devops--call-line-p)))
+                   (assq :session own)))))))
 
 (defun devops--result-params (params)
   "Return the list of result parameters in PARAMS, or nil."
@@ -521,11 +536,22 @@ leave point on it."
 (defun devops--call-info-at-point (fn &rest args)
   "Advise `org-babel-get-src-block-info' (FN, ARGS) for an async call result.
 On the `#+call:' line `devops--find-call-for-async' found, return the
-call's info, so that Org can insert the result."
+call's info, so that Org can insert the result.  A library block's info
+has no `:result-params', since Org works those out when a block is run;
+without them the result would be added above the placeholder instead of
+replacing it."
   (or (apply fn args)
       (and devops--async-call-pos
            (= (point) devops--async-call-pos)
-           (org-babel-lob-get-info))))
+           (when-let* ((info (org-babel-lob-get-info)))
+             (let* ((params (nth 2 info))
+                    (results (cdr (assq :results params))))
+               (unless (or (assq :result-params params)
+                           (not (stringp results)))
+                 (setf (nth 2 info)
+                       (cons (cons :result-params (split-string results))
+                             params)))
+               info)))))
 
 (defun devops--resolve-ref-sync (fn &rest args)
   "Run `org-babel-ref-resolve' (FN with ARGS) under `devops-with-sync'."

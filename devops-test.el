@@ -1656,6 +1656,82 @@ placeholder of a call line stayed for good."
         (let ((kill-buffer-query-functions nil))
           (mapc #'kill-buffer (devops--pool-buffers target)))))))
 
+;; A library of tools has no block in the buffer to read headers from.
+(defun devops-test--tool-call-cells (tool call &optional props)
+  "Return the headers injected for CALL of the :TOOLS: block TOOL.
+PROPS is extra text for the heading's property drawer."
+  (let ((file (make-temp-file "devops-tools" nil ".org" tool))
+        (was devops-lob-mode)
+        (devops-enable-session-async t)
+        seen)
+    (unwind-protect
+        (devops-test--with-local-target target
+          (devops-test--with-org
+              (format "#+TARGET: %s (local)\n\n* Run :local:\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n%s:END:\n\n%s\n"
+                      target file (or props "") call)
+            (devops-lob-mode 1)
+            (goto-char (point-min))
+            (re-search-forward "^#\\+call")
+            (forward-line 0)
+            (let ((info (org-babel-lob-get-info)))
+              (setq seen (nth 2 (devops--inject-header-args
+                                 (list nil info nil)
+                                 (cons "local" target)))))))
+      (unless was (devops-lob-mode -1))
+      (delete-file file))
+    (list (cdr (assq :session seen)) (cdr (assq :async seen)))))
+
+(ert-deftest devops-session-async-tool-call-headers-test ()
+  "A call of a :TOOLS: block gets a session unless someone wrote `:session'."
+  (let ((bare "#+name: t\n#+begin_src sh\necho x\n#+end_src\n")
+        (none "#+name: t\n#+begin_src sh :session none\necho x\n#+end_src\n"))
+    (pcase-let ((`(,session ,async)
+                 (devops-test--tool-call-cells bare "#+call: t()")))
+      (should (string-prefix-p "devops:" session))
+      (should (equal async "yes")))
+    (dolist (case `((,none "#+call: t()")
+                    (,bare "#+call: t() :session none")
+                    (,bare "#+call: t[:session none]()")
+                    (,bare "#+call: t()" ":header-args: :session none\n")))
+      (should (equal (apply #'devops-test--tool-call-cells case)
+                     '(nil nil))))))
+
+(ert-deftest devops-session-async-tool-call-test ()
+  "A bare call of a :TOOLS: block returns at once; its result arrives later."
+  (let ((devops-enable-session-async t)
+        (was devops-lob-mode)
+        (file (make-temp-file
+               "devops-tools" nil ".org"
+               "#+name: nap\n#+begin_src sh\nsleep 1 && echo overslept\n#+end_src\n")))
+    (devops-test--with-local-target target
+      (unwind-protect
+          (devops-test--with-org
+              (format "#+TARGET: %s (local)\n\n* Run :local:\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:END:\n\n#+call: nap()\n"
+                      target file)
+            (devops-lob-mode 1)
+            (goto-char (point-min))
+            (re-search-forward "^#\\+call")
+            (let ((org-confirm-babel-evaluate nil)
+                  (deadline (+ (float-time) 30))
+                  (done (lambda ()
+                          (save-excursion
+                            (goto-char (point-min))
+                            (re-search-forward "^: overslept$" nil t)))))
+              (org-ctrl-c-ctrl-c)
+              (should-not (funcall done))
+              (while (and (< (float-time) deadline) (not (funcall done)))
+                (accept-process-output nil 0.2))
+              (should (funcall done))
+              ;; The placeholder is gone: the result is all there is.
+              (goto-char (point-min))
+              (re-search-forward "^#\\+RESULTS:.*\n")
+              (should (equal (string-trim (buffer-substring (point) (point-max)))
+                             ": overslept"))))
+        (unless was (devops-lob-mode -1))
+        (delete-file file)
+        (let ((kill-buffer-query-functions nil))
+          (mapc #'kill-buffer (devops--pool-buffers target)))))))
+
 (ert-deftest devops-goto-session-test ()
   "`devops-goto-session' pops to the heading's session buffer."
   (let ((devops-enable-session-async t)
