@@ -7,7 +7,7 @@
 ;; Maintainer: Kyle S Passarelli <kyle.passarelli@gmail.com>
 ;; URL: https://github.com/kpassapk/devops.el
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "30.1"))
+;; Package-Requires: ((emacs "31.1"))
 ;; Keywords: tools, processes, outlines
 
 ;; This package is free software; you can redistribute it and/or modify
@@ -49,8 +49,9 @@
 ;;   target.  Main entrypoint is `devops-drift'.
 ;; 
 ;; (require 'devops-lob)
-;;   Per-project Library of Babel from a project's tools.org.  Main
-;;   entrypoint is `devops-lob-mode'.
+;;   Tools for `#+call:': per heading, from the files its :TOOLS:
+;;   property names, with `devops-lob-mode' on; or a project's
+;;   tools.org, loaded by hand with `devops-lob-load-project-tools'.
 ;;
 ;; Commands, on the heading at point:
 ;;
@@ -720,8 +721,7 @@ the files `org-babel-tangle' wrote."
       (advice-add 'org-babel-tangle-collect-blocks
                   :filter-return #'devops--redirect-tangle-plan)
       (unwind-protect
-          ;; Not `org-base-buffer-file-name', which Org 9.7 lacks.
-          (if (buffer-file-name (buffer-base-buffer))
+          (if (org-base-buffer-file-name)
               (funcall tangle)
             (let ((buffer-file-name
                    (make-temp-name (expand-file-name "devops-unsaved-"))))
@@ -895,8 +895,7 @@ be an `org-mode' buffer."
 TAG is TARGET's tag.  The blocks are those `org-babel-tangle-collect-blocks'
 collects in the subtree, read with `no-eval'."
   (let* ((target (devops--expand-target source-buf target))
-         ;; Not `org-base-buffer-file-name', which Org 9.7 lacks.
-         (buffer-fn (or (buffer-file-name (buffer-base-buffer))
+         (buffer-fn (or (org-base-buffer-file-name)
                         (expand-file-name (buffer-name))))
          (entries nil))
     (org-with-wide-buffer
