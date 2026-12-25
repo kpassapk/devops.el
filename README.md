@@ -35,7 +35,7 @@ Enable optional features:
   (devops-enable-session-async t)    ; async sessions (recommended), see below
   :config
   (devops-mode 1)
-  (require 'devops-lob)               ; load a project's tools.org
+  (require 'devops-lob)               ; per-heading :TOOLS:
   (devops-lob-mode 1)
   (require 'devops-drift))            ; M-x devops-drift
 ```
@@ -351,11 +351,27 @@ shell. The source block content is copied to the clipboard, so you can do
 
 Any project with a `tools.org` at its root can expose named org-babel blocks as reusable tools. `devops-lob` loads and unloads these per-project.
 
-Turn on `devops-lob-mode`, and opening any file in a project that has `tools.org` loads its named blocks into the org-babel Library of Babel. It works without `devops-mode`; with `devops-mode` on, a `#+call:` under a tagged heading runs on that heading's target.
+Nothing loads automatically: run `devops-lob-load-project-tools` to put the project's `tools.org` into the global library, or name tools per heading (below) with `devops-lob-mode` on. It works without `devops-mode`; with `devops-mode` on, a `#+call:` under a tagged heading runs on that heading's target.
 
 ```elisp
 (devops-lob-mode 1)
 ```
+
+### Tools per heading
+
+A heading can name its own tool files. Org accumulates `:TOOLS+:` down the outline; children inherit and siblings get nothing:
+
+```org
+* Deploy
+:PROPERTIES:
+:TOOLS:   [[target:forge:tools.org]]
+:TOOLS+:  [[target:devops_el:tools.org]]
+:END:
+```
+
+A link is `[[target:TAG:PATH]]` or `[[file:PATH]]`, with or without a description. Files load in order and the last one wins. A `#+call:` looks in named blocks of the buffer, then these tools, then the global Library of Babel, and so do `:var` and noweb references, so a tool can use another tool. A call uses the tools of the heading it is written under.
+
+The tools files are only looked at for a name the buffer does not have. They are read from disk as saved (unsaved edits in a buffer don't count), and re-read only when their modification time or size changes (`devops-lob-clear-cache` forces it). A file that cannot be read, or a `:TOOLS:` value with no link, is an error at the call rather than a silent fall through to the global library. Needs `devops-lob-mode`.
 
 ### tools.org commands
 
