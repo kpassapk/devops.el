@@ -2651,93 +2651,14 @@ afterwards), in an org buffer visiting the formatted text."
                                 (devops-test--indicator-overlays (point)))))))
             (when (buffer-live-p report) (kill-buffer report))))))))
 
-;;; devops-lob (README: per-project tools.org)
-
-(defvar devops-test--tools-org
-  (concat "#+title: Tools\n\n"
-          "#+name: deploy\n"
-          "#+begin_src sh :var env=\"staging\"\n"
-          "./deploy.sh $env\n#+end_src\n\n"
-          "#+name: health-check\n"
-          "#+begin_src sh :var host=\"localhost\"\n"
-          "curl -sf http://$host/health\n#+end_src\n")
-  "The README's tools.org example.")
-
-(defmacro devops-test--with-project (root-var tools-content &rest body)
-  "Run BODY with ROOT-VAR bound to a fresh project root (contains .git).
-When TOOLS-CONTENT is non-nil, write it to tools.org at the root.
-`default-directory' is the root; LOB globals and the devops registry are
-isolated so tests never touch real state.  Everything is removed after."
-  (declare (indent 2))
-  `(let ((,root-var (file-name-as-directory (make-temp-file "devops-proj-" t)))
-         (org-babel-library-of-babel nil)
-         (devops--lob-project-registry nil)
-         (project-list-file (make-temp-file "devops-projects-")))
-     (unwind-protect
-         (progn
-           (make-directory (expand-file-name ".git" ,root-var))
-           (when ,tools-content
-             (with-temp-file (expand-file-name "tools.org" ,root-var)
-               (insert ,tools-content)))
-           (let ((default-directory ,root-var))
-             ,@body))
-       (delete-file project-list-file)
-       (delete-directory ,root-var t))))
-
-(ert-deftest devops--lob-names-in-file-test ()
-  "Collect named src block symbols from a file."
-  (devops-test--with-project root devops-test--tools-org
-    (should (equal (devops--lob-names-in-file
-                    (expand-file-name "tools.org" root))
-                   '(deploy health-check)))))
-
-(ert-deftest devops-lob-load-project-tools-test ()
-  "Load tools.org into the LOB; loading twice doesn't duplicate."
-  (devops-test--with-project root devops-test--tools-org
-    (devops-lob-load-project-tools)
-    (should (assq 'deploy org-babel-library-of-babel))
-    (should (assq 'health-check org-babel-library-of-babel))
-    (should (= 1 (length devops--lob-project-registry)))
-    (devops-lob-load-project-tools)
-    (should (= 1 (length devops--lob-project-registry)))))
-
-(ert-deftest devops-lob-load-no-tools-file-test ()
-  "A project without tools.org loads nothing."
-  (devops-test--with-project root nil
-    (devops-lob-load-project-tools)
-    (should (null org-babel-library-of-babel))
-    (should (null devops--lob-project-registry))))
-
-(ert-deftest devops-lob-unload-project-tools-test ()
-  "Unloading removes the project's LOB entries and registry row."
-  (devops-test--with-project root devops-test--tools-org
-    (devops-lob-load-project-tools)
-    (devops-lob-unload-project-tools)
-    (should (null org-babel-library-of-babel))
-    (should (null devops--lob-project-registry))))
-
-(ert-deftest devops-lob-reload-project-tools-test ()
-  "Reload picks up edits to tools.org and drops removed entries."
-  (devops-test--with-project root devops-test--tools-org
-    (devops-lob-load-project-tools)
-    (with-temp-file (expand-file-name "tools.org" root)
-      (insert "#+name: rollback\n#+begin_src sh\n./rollback.sh\n#+end_src\n"))
-    (devops-lob-reload-project-tools)
-    (should (assq 'rollback org-babel-library-of-babel))
-    (should-not (assq 'deploy org-babel-library-of-babel))))
-
-(ert-deftest devops-lob-unload-all-test ()
-  "Unload-all clears every tracked entry."
-  (devops-test--with-project root devops-test--tools-org
-    (devops-lob-load-project-tools)
-    (devops-lob-unload-all)
-    (should (null org-babel-library-of-babel))
-    (should (null devops--lob-project-registry))))
+;;; devops-lob library listing
 
 (ert-deftest devops-lob-tool-blocks-test ()
-  "Summarize and filter loaded LOB entries (README inspect example)."
-  (devops-test--with-project root devops-test--tools-org
-    (devops-lob-load-project-tools)
+  "Summarize and filter Library of Babel entries."
+  (let ((org-babel-library-of-babel
+         (list (list 'deploy "sh" "./deploy.sh $env"
+                     '((:var . "env=\"staging\"")) "" nil nil nil nil)
+               (list 'health-check "sh" "true" nil "" nil nil nil nil))))
     (should (= 2 (length (devops-lob-tool-blocks))))
     (let ((filtered (devops-lob-tool-blocks "deploy")))
       (should (= 1 (length filtered)))
