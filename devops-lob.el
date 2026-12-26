@@ -21,21 +21,11 @@
 
 ;;; Commentary:
 ;;
-;; A project's `tools.org' holds named src blocks that every org file in
-;; the project can call:
+;; A tools file holds named src blocks that org files can call:
 ;;
 ;;   #+call: deploy(env="prod")
 ;;
-;; Nothing loads on its own.  Load a project's tools.org by hand:
-;;
-;; - `devops-lob-load-project-tools'    load the current project's tools.org
-;; - `devops-lob-unload-project-tools'  remove them again
-;; - `devops-lob-reload-project-tools'  pick up edits to tools.org
-;; - `devops-lob-unload-all'            remove every project's tools
-;;
-;; `devops-lob-tool-blocks' lists what is loaded.
-;;
-;; A heading can also name its own tools in a property, which Org
+;; A heading names its tools in a property, which Org
 ;; accumulates down the outline (`:TOOLS+:' adds, children inherit):
 ;;
 ;;   :PROPERTIES:
@@ -51,7 +41,8 @@
 ;; another tool.  The tools are those of the heading the call or block
 ;; is under, and the tools files are only looked at for a name the
 ;; buffer does not have.  Each heading gets its own table; the global
-;; library is never touched.
+;; library is never touched.  `devops-lob-tool-blocks' lists what is in
+;; that library.
 ;;
 ;; A tools file is read from disk, as saved, and read again only when
 ;; its modification time or size changes (`devops-lob-clear-cache'
@@ -73,76 +64,8 @@
 (require 'org)
 (require 'ob-lob)
 (require 'ob-ref)
-(require 'project)
 
 (declare-function devops--target-link-resolve "devops" (link))
-
-(defvar devops--lob-project-registry nil
-  "Alist of (ROOT-STRING . (SYMBOL...)) for loaded project LOB tools.")
-
-(defun devops--lob-names-in-file (file)
-  "Return symbols of named src blocks in FILE without modifying LOB."
-  (let (names)
-    (org-babel-map-src-blocks file
-      (when-let* ((name (nth 4 (org-babel-get-src-block-info 'no-eval))))
-        (push (intern name) names)))
-    (nreverse names)))
-
-(defun devops--lob-do-load (root tools-file)
-  "Ingest TOOLS-FILE and register entry names under ROOT."
-  (let ((names (devops--lob-names-in-file tools-file)))
-    (org-babel-lob-ingest tools-file)
-    (push (cons root names) devops--lob-project-registry)
-    (message "devops: loaded %d LOB entries from %s" (length names) tools-file)))
-
-;;;###autoload
-(defun devops-lob-load-project-tools ()
-  "Load tools.org from current project root into the org-babel LOB."
-  (interactive)
-  (if-let* ((proj (project-current nil))
-            (root (project-root proj))
-            (file (expand-file-name "tools.org" root)))
-      (cond
-       ((assoc root devops--lob-project-registry)
-        (message "devops: already loaded for %s" root))
-       ((not (file-readable-p file))
-        (message "devops: no tools.org in %s" root))
-       (t (devops--lob-do-load root file)))
-    (message "devops: no project at current buffer")))
-
-;;;###autoload
-(defun devops-lob-unload-project-tools ()
-  "Remove org-babel LOB entries loaded from current project's tools.org."
-  (interactive)
-  (if-let* ((proj (project-current nil))
-            (root (project-root proj))
-            (entry (assoc root devops--lob-project-registry)))
-      (let ((names (cdr entry)))
-        (dolist (sym names)
-          (setq org-babel-library-of-babel
-                (assq-delete-all sym org-babel-library-of-babel)))
-        (setq devops--lob-project-registry
-              (assoc-delete-all root devops--lob-project-registry))
-        (message "devops: unloaded %d LOB entries for %s" (length names) root))
-    (message "devops: nothing to unload for current project")))
-
-;;;###autoload
-(defun devops-lob-reload-project-tools ()
-  "Unload then reload tools.org for current project."
-  (interactive)
-  (devops-lob-unload-project-tools)
-  (devops-lob-load-project-tools))
-
-;;;###autoload
-(defun devops-lob-unload-all ()
-  "Unload all project LOB entries tracked by devops."
-  (interactive)
-  (dolist (entry devops--lob-project-registry)
-    (dolist (sym (cdr entry))
-      (setq org-babel-library-of-babel
-            (assq-delete-all sym org-babel-library-of-babel))))
-  (setq devops--lob-project-registry nil)
-  (message "devops: all project LOB entries unloaded"))
 
 (defconst devops--lob-advice
   '((org-babel-lob--src-info . devops--lob-src-info-advice)

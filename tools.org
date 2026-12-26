@@ -3,8 +3,8 @@
 * Development
 
 Reload the package from a checkout into the running Emacs, e.g.
-=#+call: reload-devops()=.  It redefines the package's functions, turns
-=devops-mode= back on and loads this file's tools.
+=#+call: reload-devops()=.  It redefines the package's functions and turns
+=devops-mode= back on.
 
 #+name: reload-devops
 #+begin_src emacs-lisp :var dir="~/src/github.com/kpassapk/devops.el_async-tool-calling" :results silent
@@ -13,7 +13,5 @@ Reload the package from a checkout into the running Emacs, e.g.
   (load-file (concat dir "devops.el"))
   (load-file (concat dir "devops-lob.el"))
   (devops-mode 1)
-  (with-current-buffer (find-file-noselect (concat dir "devops.el"))
-    (devops-lob-load-project-tools))
   (message "devops.el reloaded from %s" dir))
 #+end_src
