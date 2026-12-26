@@ -90,7 +90,7 @@ Checked in the sandbox with Emacs 31.1 / Org 9.8.7 and =devops.el= at =main= (ba
 - Elisp in a tool's =:var= is evaluated at the call site: =(org-entry-get nil "BRANCH" 1)= in a tool returned the calling heading's branch.
 - =:cache yes= cannot be reused: it caches a block's result, not the reading of a file. Cache on the tools file's modification time instead.
 
-* TODO Tool loading                                               :devops_el:
+* Tool loading                                                    :devops_el:
 :PROPERTIES:
 :BRANCH:   tool-loading
 :BASE:     main
@@ -113,10 +113,6 @@ What it does (in =devops-lob.el=, active while =devops-lob-mode= is on):
 - =:TOOLS:= / =:TOOLS+:= accumulate and are inherited; =[[target:TAG:PATH]]= and =[[file:PATH]]= links are accepted. Files load in order, last wins.
 - Lookup for =#+call:= is buffer named blocks, then the heading's tools, then the global LOB (advice on =org-babel-lob--src-info= binds a per-heading table in front of the global one; the global LOB is never modified).
 - Each file is cached by modification time (=devops-lob-clear-cache= forces a re-read). README documents it.
-
-The full ERT suite passes (171 tests, 3 new) and =devops-lob.el= byte-compiles with warnings as errors. Not run: =make= (not installed here), so I ran the equivalent emacs batch commands.
-
-Implicit loading is removed (e27f40f): no find-file hook, so =devops-lob-mode= now only turns on the per-heading lookup. The manual =devops-lob-load-project-tools= commands remain; say if those should go too. The auto-load test was deleted (170 tests pass).
 
 ** Land
 
@@ -147,10 +143,9 @@ moved tool-loading: (new) -> e27f40f
 
 ** Try                                                   :checkout_3B67B12C:
 
-
 Steps to try =tool-loading= from the checkout. Run them in order. Nothing here touches the repo; the tools file goes to =/tmp= on the host.
 
-*** 2. Run the ERT tests
+*** 1. Run the ERT tests
 
 Read-only; batch Emacs against the checkout's code, only the lob tests.
 
@@ -162,20 +157,20 @@ Read-only; batch Emacs against the checkout's code, only the lob tests.
 
 #+RESULTS: try-ert
 #+begin_example
-passed   7/10  devops-lob-tools-precedence-test (0.003224 sec)
+"deploy 1.2"
+"woven 1.2"
+"mine 1.2"
+   passed  15/17  devops-lob-tools-tool-uses-tool-test (0.001834 sec)
 2 source blocks added to Library of Babel
-1 source block added to Library of Babel
-   passed   8/10  devops-lob-tools-property-order-test (0.005789 sec)
-2 source blocks added to Library of Babel
-devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-U6gfl1/tools.org
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-oDCWIU/tools.org
 devops: all project LOB entries unloaded
-   passed   9/10  devops-lob-unload-all-test (0.059884 sec)
+   passed  16/17  devops-lob-unload-all-test (0.057199 sec)
 2 source blocks added to Library of Babel
-devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/tools.org
-devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/
-   passed  10/10  devops-lob-unload-project-tools-test (0.055138 sec)
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-jISEpK/tools.org
+devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-jISEpK/
+   passed  17/17  devops-lob-unload-project-tools-test (0.056057 sec)
 
-Ran 10 tests, 10 results as expected, 0 unexpected (2026-12-24 12:33:44-0600, 0.968486 sec)
+Ran 17 tests, 17 results as expected, 0 unexpected (2026-12-25 09:44:20-0600, 0.955627 sec)
 #+end_example
 
 *** 3. Write a throwaway tools file
@@ -394,6 +389,16 @@ Follow-up on =async-tool-calling=:
 - add a =tools.org= at the repo root with a demo tool, =disk-usage(path)= (=du -sh=). Loading checked in batch: =devops-lob-load-project-tools= picks it up as =disk-usage=. Try =#+call: disk-usage(path="/var")= under a tagged heading.
 Handed off again; land with the same block.
 
+
+Follow-up, calling a =:TOOLS:= block async (the =try-sleep= case):
+- 2af51e4 Run calls of :TOOLS: and library blocks async
+
+A bare =#+call:= to a tool ran sync, because Org's default =:session none= was taken as your choice. It now returns at once and the result replaces the placeholder. To keep a call sync, write =:session none= on the call, on the tool, or in the heading's =:header-args:=. A =:session none= on a block in the global library is not seen, so put it on the call.
+
+Checked in the sandbox: =try-sleep= returns in 0.0s and =I overslept= arrives after. The full suite passes (180/180), =make compile= and =make checkdoc= are clean. Not tried on a remote target.
+
+To try it, land again, then run =try-reload= under the last "Try".
+
 ** Land
 
 #+name: land_EC323C1D
@@ -424,53 +429,128 @@ aa bundle checkout --id=EC323C1D
 
 ** Try                                                   :checkout_EC323C1D:
 
-#+name: reload_devops
-#+begin_src emacs-lisp :results silent
-(let ((dir (file-name-as-directory
-            (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling"))))
-  (when (bound-and-true-p devops-mode) (devops-mode -1))
-  (load-file (concat dir "devops.el"))
-  (load-file (concat dir "devops-lob.el"))
-  (devops-mode 1)
-  (with-current-buffer (find-file-noselect (concat dir "devops.el"))
-    (devops-lob-load-project-tools))
-  (message "devops.el reloaded from %s" dir))
-#+end_src
+*** 1. Run the ERT tests
 
-#+call: land_EC323C1D()
+Read-only; batch Emacs against the checkout's code, only the lob tests.
 
-#+RESULTS:
-: == async-tool-calling (ff)
-: 3832ccf Add tools.org with a demo disk-usage tool
-: 
-:  tools.org | 17 +++++++++++++++++
-:  1 file changed, 17 insertions(+)
-: 
-: moved async-tool-calling: 0310699 -> 3832ccf
-
-#+call: land_EC323C1D()
-
-Added this block to tools.org
-
-#+RESULTS:
-: == async-tool-calling (ff)
-: 8224ed7 tools.org: add reload-devops tool
-: 
-:  tools.org | 18 ++++++++++++++++++
-:  1 file changed, 18 insertions(+)
-: 
-: moved async-tool-calling: 3832ccf -> 8224ed7
-
+#+name: try-ert
 #+begin_src sh
-cat tools.org
+  emacs -Q --batch -L . -l devops.el -l devops-lob.el -l devops-test.el \
+    --eval '(ert-run-tests-batch-and-exit "lob")' 2>&1 | tail -15
 #+end_src
 
-* TODO Remove Emacs 30 from CI                                        :forge:
+#+RESULTS: try-ert
+#+begin_example
+passed   7/10  devops-lob-tools-precedence-test (0.003224 sec)
+2 source blocks added to Library of Babel
+1 source block added to Library of Babel
+   passed   8/10  devops-lob-tools-property-order-test (0.005789 sec)
+2 source blocks added to Library of Babel
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-U6gfl1/tools.org
+devops: all project LOB entries unloaded
+   passed   9/10  devops-lob-unload-all-test (0.059884 sec)
+2 source blocks added to Library of Babel
+devops: loaded 2 LOB entries from /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/tools.org
+devops: unloaded 2 LOB entries for /var/folders/bt/pl2k9bmj055_4mvyfff_z3740000gn/T/devops-proj-J1GCPc/
+   passed  10/10  devops-lob-unload-project-tools-test (0.055138 sec)
+
+Ran 10 tests, 10 results as expected, 0 unexpected (2026-12-24 12:33:44-0600, 0.968486 sec)
+#+end_example
+
+*** 3. Write a throwaway tools file
+
+Writes =/tmp/try-tools.org= on the host (two tools, one with a =:var=).
+
+#+name: try-write-tools
+#+begin_src sh :results silent
+  cat > /tmp/try-async.org <<'TOOLS'
+  ,#+name: try-sleep
+  ,#+begin_src sh
+  sleep 3 && echo "I overslept"
+  ,#+end_src
+  TOOLS
+#+end_src
+
+*** 4. Load the checkout's code and turn the mode on
+
+#+name: load-checkout
+#+begin_src emacs-lisp :results silent
+  (let ((d (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling/")))
+    (load-file (concat d "devops.el")))
+  (devops-lob-mode 1)
+  #+end_src
+
+*** 4. Try
 :PROPERTIES:
-:BRANCH:   remove-emacs-30-from-ci
-:BASE:     main
-:REPO:     ~/src/github.com/atomstream/forge
-:ID:       1E546410-C1CB-467A-9955-8D9D65AA31E5
+:TOOLS:    [[file:/tmp/try-async.org]]
 :END:
 
-I keep having CI failures on Emacs 30. 
+#+call: try-sleep()
+
+#+RESULTS:
+: I overslept
+
+This call was sync
+
+** Push
+
+#+call: git-push()
+
+#+RESULTS:
+: branch 'async-tool-calling' set up to track 'origin/async-tool-calling'.
+
+** PR
+
+#+call: pr-create()
+
+#+RESULTS:
+: https://github.com/kpassapk/devops.el/pull/51
+
+** Land
+
+#+begin_src sh
+aa bundle land --apply --id=EC323C1D
+#+end_src
+
+#+RESULTS:
+#+begin_example
+== async-tool-calling (ff)
+2af51e4 Run calls of :TOOLS: and library blocks async
+
+ README.md      |  2 ++
+ devops-lob.el  | 26 ++++++++++++++++++++++++++
+ devops-test.el | 76 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ devops.el      | 68 +++++++++++++++++++++++++++++++++++++++++++++++---------------------
+ 4 files changed, 151 insertions(+), 21 deletions(-)
+
+moved async-tool-calling: 0a0a010 -> 2af51e4
+#+end_example
+
+** Try :checkout_EC323C1D:
+
+#+call: load-checkout()
+
+*** Call the tool
+:PROPERTIES:
+:TOOLS:    [[file:/tmp/try-async.org]]
+:END:
+
+
+Emacs should stay usable; a UUID shows for 3 seconds, then =I overslept= replaces it.
+
+#+call: try-sleep()
+
+#+RESULTS:
+: I overslept
+
+** Push
+
+#+call: git-push()
+
+#+RESULTS:
+#+begin_example
+branch 'async-tool-calling' set up to track 'origin/async-tool-calling'.
+#+end_example
+
+
+
