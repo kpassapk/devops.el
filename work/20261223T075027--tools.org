@@ -398,6 +398,8 @@ Checked in the sandbox: =try-sleep= returns in 0.0s and =I overslept= arrives af
 
 To try it, land again, then run =try-reload= under the last "Try".
 
+Merged: PR #51 is on =main= as 8056812 (squash), and local =main= matches GitHub at cc8481d. The checkout is removed and the local =async-tool-calling= branch (was da78ba1) deleted; the branch on GitHub stays.
+
 ** Land
 
 #+name: land_EC323C1D
@@ -523,7 +525,7 @@ aa bundle land --apply --id=EC323C1D
 moved async-tool-calling: 0a0a010 -> 2af51e4
 #+end_example
 
-** Try :checkout_EC323C1D:
+** Try                                                   :checkout_EC323C1D:
 
 #+call: load-checkout()
 
@@ -575,7 +577,116 @@ Recorded with OBS
 https://github.com/kpassapk/devops.el/pull/51#issuecomment-8100079269
 
 ** Cleanup: merge PR
+
+Read-only: check that the PR is open, mergeable and green, and that its head is =da78ba1= ("Remove demo tools").
+
+#+name: pr-check_EC323C1D
+#+begin_src sh :session none :results table
+  gh pr view 51 --json state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup --jq '
+    (["state", .state], ["mergeable", .mergeable], ["merge status", .mergeStateStatus],
+     ["head", .headRefOid[0:7]],
+     (.statusCheckRollup[] | ["\(.workflowName) / \(.name)", (if .conclusion == "" then .status else .conclusion end)]))
+    | @tsv
+  '
+#+end_src
+
+#+RESULTS: pr-check_EC323C1D
+| state               | MERGED  |
+| mergeable           | UNKNOWN |
+| merge status        | UNKNOWN |
+| head                | da78ba1 |
+| melpazoid / build   | SKIPPED |
+| Tests / test (31.1) | SUCCESS |
+| Tests / test (31.1) | SUCCESS |
+
+
+Squash-merges PR #51 into =main= on GitHub, as with "Tool loading (#50)". The branch stays, since its checkout still uses it.
+
+#+name: pr-merge_EC323C1D
+#+begin_src sh
+  gh pr merge 51 --squash
+#+end_src
+
+#+RESULTS: pr-merge_EC323C1D
+: ✓ Squashed and merged pull request kpassapk/devops.el#51 (Async tool calling)
+
+Fast-forwards your local =main= to the merge. It does nothing but complain if another branch is checked out or =main= has diverged.
+
+#+name: pull-main_EC323C1D
+#+begin_src sh
+  if [ "$(git branch --show-current)" = main ]; then
+    git pull --ff-only origin main && git --no-pager log --oneline -3
+  else
+    echo "Not on main: $(git branch --show-current)"; exit 1
+  fi
+#+end_src
+
+#+RESULTS: pull-main_EC323C1D
+: From github.com:kpassapk/devops.el
+:  * branch            main       -> FETCH_HEAD
+: Already up to date.
+: cc8481d (HEAD -> main, origin/main, origin/HEAD) work: 20261223T075027--tools: edit Tool improvements; edit Async tool calling; and 1 more
+: 8056812 Async tool calling (#51)
+: dce16b9 work: 20261223T075027--tools: edit Async tool calling
+
+
 ** Remove checkout
+
+Read-only: list the worktrees, then show anything uncommitted, untracked or ignored in the checkout, and its head (merged in PR #51 as =da78ba1=). Ignored files are deleted along with the checkout.
+
+#+name: checkout-check_EC323C1D
+#+begin_src sh
+  git worktree list
+  git -C ../devops.el_async-tool-calling status --short --ignored
+  git -C ../devops.el_async-tool-calling --no-pager log --oneline -1
+#+end_src
+
+#+RESULTS: checkout-check_EC323C1D
+: /Users/kyle/src/github.com/kpassapk/devops.el                          cc8481d [main]
+: /Users/kyle/src/github.com/kpassapk/devops.el-resolving-target         11e0ee0 [resolving-target]
+: /Users/kyle/src/github.com/kpassapk/devops.el_add-capf-entry-function  b4cd24f [add-capf-entry-function]
+: /Users/kyle/src/github.com/kpassapk/devops.el_async-tool-calling       da78ba1 [async-tool-calling]
+: /Users/kyle/src/github.com/kpassapk/devops.el_tool-loading             a9d9c71 [tool-loading]
+: da78ba1 (HEAD -> async-tool-calling, origin/async-tool-calling) Remove demo tools
+
+Removes the checkout directory. Git refuses if it has modified or untracked files. The =#+call:= and =:TOOLS+:= lines under the "Try" headings that read from it stop working.
+
+#+name: checkout-remove_EC323C1D
+#+begin_src sh :results silent
+  git worktree remove ../devops.el_async-tool-calling
+#+end_src
+
+** Reload =devops.el= from the main repo.
+
+#+begin_src sh
+pwd
+#+end_src
+
+#+RESULTS:
+: /Users/kyle/src/github.com/kpassapk/devops.el
+
+#+name: reload-main_EC323C1D
+#+begin_src emacs-lisp :results silent
+  (let ((dir (expand-file-name "~/src/github.com/kpassapk/devops.el/")))
+    (when (bound-and-true-p devops-mode) (devops-mode -1))
+    (load-file (concat dir "devops.el"))
+    (load-file (concat dir "devops-lob.el"))
+    (devops-mode 1))
+#+end_src
+
+Optional: deletes the local branch
+
+#+name: branch-delete_EC323C1D
+#+begin_src sh
+  if [ "$(git rev-parse --short=7 async-tool-calling)" = da78ba1 ]; then
+    git branch -D async-tool-calling
+  else
+    echo "Kept: async-tool-calling is not at da78ba1"
+  fi
+#+end_src
+
+#+RESULTS: branch-delete_EC323C1D
+: Deleted branch async-tool-calling (was da78ba1).
 
 * TODO Remove old loading behavior                                :devops_el:
 :PROPERTIES:
@@ -583,6 +694,54 @@ https://github.com/kpassapk/devops.el/pull/51#issuecomment-8100079269
 :BASE:     main
 :REPO:     ~/src/github.com/kpassapk/devops.el
 :ID:       46142390-814D-453D-9F3D-22ACDF4F700F
+:TOOLS:    [[target:forge:tools.org]]
 :END:
 
 Remove =devops-lob-load-project-tools=
+
+
+** Result
+Branch =remove-old-loading-behavior=, on =main=:
+- a87c049 Remove loading a project's tools.org by hand
+
+=devops-lob-load-project-tools= is gone. So are =unload-project-tools=, =reload-project-tools=, =unload-all= and their registry, which only acted on what it had loaded. =devops-lob-tool-blocks= stays, as it lists any Library of Babel entry; its test no longer goes through the loader.
+
+=reload-devops= in the repo's =tools.org= no longer loads that file's tools. To call them, point a heading's =:TOOLS:= at it. Tools already loaded in a running Emacs stay in its library until you restart it.
+
+=make compile=, =make test= (174/174) and =make checkdoc= pass. Not tried in your Emacs or on a remote target.
+
+** Land
+
+#+begin_src sh
+aa bundle land --apply --id=46142390
+#+end_src
+
+#+RESULTS:
+#+begin_example
+== remove-old-loading-behavior (new)
+a87c049 Remove loading a project's tools.org by hand
+
+ devops-lob.el  | 85 ++++---------------------------------------------------------------------------------
+ devops-test.el | 91 ++++++-------------------------------------------------------------------------------------
+ devops.el      |  5 ++---
+ tools.org      |  6 ++----
+ 4 files changed, 14 insertions(+), 173 deletions(-)
+
+moved remove-old-loading-behavior: (new) -> a87c049
+#+end_example
+
+** Push
+
+#+call: git-push()
+
+#+RESULTS:
+#+begin_example
+branch 'remove-old-loading-behavior' set up to track 'origin/remove-old-loading-behavior'.
+#+end_example
+
+** PR
+
+#+call: pr-create()
+
+#+RESULTS:
+https://github.com/kpassapk/devops.el/pull/53
