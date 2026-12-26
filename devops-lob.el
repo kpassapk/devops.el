@@ -65,6 +65,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'org)
 (require 'ob-lob)
 (require 'ob-ref)
@@ -181,6 +182,30 @@ the entries whose name matches it."
   "Map a tools file name to (STAMP . ENTRIES), ENTRIES a LOB alist.
 STAMP is the file's modification time and size when it was read.")
 
+(defvar devops--lob-own-headers (make-hash-table :test #'eq :weakness 'key)
+  "Map the info of a tool to the header arguments its file writes for it.
+The info itself is merged with Org's defaults, so it does not say
+whether the tool chose, say, `:session none'.")
+
+(defun devops--lob-record-own-headers (entries)
+  "Record the header arguments the current buffer writes for ENTRIES."
+  (org-babel-map-src-blocks nil
+    (let* ((sym (intern-soft (concat "org-babel-default-header-args:" lang)))
+           (info (cl-progv (cons 'org-babel-default-header-args
+                                 (and sym (boundp sym) (list sym)))
+                     nil
+                   (org-babel-get-src-block-info 'no-eval)))
+           (entry (and (nth 4 info) (assoc-string (nth 4 info) entries))))
+      (when entry
+        (puthash (cdr entry) (nth 2 info) devops--lob-own-headers)))))
+
+(defun devops--lob-own-header-args (name)
+  "Return the header arguments written on the tool NAME, or nil.
+NAME is looked up in the tools of the heading at point; Org's defaults
+are left out."
+  (when-let* ((entry (assoc-string name (devops--lob-heading-table))))
+    (gethash (cdr entry) devops--lob-own-headers)))
+
 (defun devops--lob-read-file (file)
   "Return the LOB entries of the named src blocks in FILE, as saved.
 FILE is read from disk into a temporary buffer: a buffer visiting it is
@@ -193,6 +218,7 @@ changed."
           (inhibit-message t))
       (delay-mode-hooks (org-mode))
       (org-babel-lob-ingest)
+      (devops--lob-record-own-headers org-babel-library-of-babel)
       org-babel-library-of-babel)))
 
 (defun devops--lob-file-entries (file)

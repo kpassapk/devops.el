@@ -347,39 +347,31 @@ shell. The source block content is copied to the clipboard, so you can do
 
 ## devops-lob
 
-`devops.el` uses org's Library of Babel (LOB) to save commonly used server commands. 
+Optional feature, loaded separately:
 
-Any project with a `tools.org` at its root can expose named org-babel blocks as reusable tools. `devops-lob` loads and unloads these per-project.
-
-Nothing loads automatically: run `devops-lob-load-project-tools` to put the project's `tools.org` into the global library, or name tools per heading (below) with `devops-lob-mode` on. It works without `devops-mode`; with `devops-mode` on, a `#+call:` under a tagged heading runs on that heading's target.
-
-```elisp
+```
+(require 'devops-lob)
 (devops-lob-mode 1)
 ```
 
-### Tools per heading
+The Org [Library of Babel](https://orgmode.org/manual/Library-of-Babel.html) allows you to define code blocks that can called across many files.
 
-A heading can name its own tool files. Org accumulates `:TOOLS+:` down the outline; children inherit and siblings get nothing:
+`devops-lob` lets you additionally specify blocks per heading. Say you have an _infra_ target that defines some deployment-related tools:
 
 ```org
 * Deploy
 :PROPERTIES:
-:TOOLS:   [[target:forge:tools.org]]
-:TOOLS+:  [[target:devops_el:tools.org]]
+:TOOLS:   [[target:local:tools.org]]
+:TOOLS+:  [[target:infra:tools.org]]
 :END:
+
+#+call: tf-apply()
 ```
 
-A link is `[[target:TAG:PATH]]` or `[[file:PATH]]`, with or without a description. Files load in order and the last one wins. A `#+call:` looks in named blocks of the buffer, then these tools, then the global Library of Babel, and so do `:var` and noweb references, so a tool can use another tool. A call uses the tools of the heading it is written under.
+With `devops-enable-session-async` on, `tf-apply` would run async in the target's session, like a source block.
 
-The tools files are only looked at for a name the buffer does not have. They are read from disk as saved (unsaved edits in a buffer don't count), and re-read only when their modification time or size changes (`devops-lob-clear-cache` forces it). A file that cannot be read, or a `:TOOLS:` value with no link, is an error at the call rather than a silent fall through to the global library. Needs `devops-lob-mode`.
-
-### tools.org commands
-
-| Command                           | Description                                       |
-|-----------------------------------|---------------------------------------------------|
-| `devops-lob-load-project-tools`   | Load `tools.org` from current project root        |
-| `devops-lob-unload-project-tools` | Remove current project's tools from LOB           |
-| `devops-lob-reload-project-tools` | Unload then reload (pick up edits to `tools.org`) |
-| `devops-lob-unload-all`           | Remove all devops-tracked LOB entries             |
-| `devops-lob-tool-blocks`          | List loaded entries (name, language, `:var`s)     |
+Loading order:
+1. Named blocks in current buffer, 
+2. Heading TOOLS
+3. Global Library of Babel
 

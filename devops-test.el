@@ -1590,9 +1590,8 @@ UUID inside the caller's freshly inserted result."
 
 (ert-deftest devops-session-async-call-reference-test ()
   "A `#+call:' whose argument names a block gets its output, not a placeholder.
-The call line itself runs synchronously -- `devops--session-declared-p'
-counts a Library of Babel INFO as declared -- but resolving `name=name'
-goes through `org-babel-ref-resolve' and executes the `name' block with
+The call line itself runs async, and its result is inserted when it
+arrives.  Resolving `name=name' goes through `org-babel-ref-resolve' and executes the `name' block with
 point on it, where the advice injects `:async'.  The same happens when
 the called block's own `:var' names a block that the call does not
 override (issue #14)."
@@ -1611,11 +1610,127 @@ override (issue #14)."
                       target)
             (goto-char (point-min))
             (re-search-forward "^#\\+call")
-            (let ((org-confirm-babel-evaluate nil))
-              (should (equal (org-trim (org-ctrl-c-ctrl-c)) "hi Kyle"))))
+            (let ((org-confirm-babel-evaluate nil)
+                  (deadline (+ (float-time) 30)))
+              (org-ctrl-c-ctrl-c)
+              (while (and (< (float-time) deadline)
+                          (not (save-excursion
+                                 (goto-char (point-min))
+                                 (re-search-forward "^: hi Kyle$" nil t))))
+                (accept-process-output nil 0.2))
+              (goto-char (point-min))
+              (should (re-search-forward "^: hi Kyle$" nil t))))
         (when-let* ((buf (get-buffer "devops:/srv/app/")))
           (let ((kill-buffer-query-functions nil))
             (kill-buffer buf)))))))
+
+(ert-deftest devops-session-async-call-line-test ()
+  "A bare `#+call:' runs async on the target, and its result reaches the buffer.
+Org looks for the owner of an async UUID among src blocks only, so the
+placeholder of a call line stayed for good."
+  (let ((devops-enable-session-async t))
+    (devops-test--with-local-target target
+      (unwind-protect
+          (devops-test--with-org
+              (format (concat "#+TARGET: %s (local)\n\n"
+                              "* Run\t\t:local:\n\n"
+                              "#+name: say\n"
+                              "#+begin_src sh :results output\necho async-call\n#+end_src\n\n"
+                              "#+call: say()\n")
+                      target)
+            (goto-char (point-min))
+            (re-search-forward "^#\\+call")
+            (let ((org-confirm-babel-evaluate nil)
+                  (deadline (+ (float-time) 30)))
+              (org-ctrl-c-ctrl-c)
+              (should (get-buffer (devops--session-name target)))
+              (while (and (< (float-time) deadline)
+                          (not (save-excursion
+                                 (goto-char (point-min))
+                                 (re-search-forward "^: async-call$" nil t))))
+                (accept-process-output nil 0.2))
+              (goto-char (point-min))
+              (should (re-search-forward "^: async-call$" nil t))
+              (goto-char (point-min))
+              (should (re-search-forward "^#\\+RESULTS:" nil t))))
+        (let ((kill-buffer-query-functions nil))
+          (mapc #'kill-buffer (devops--pool-buffers target)))))))
+
+;; A library of tools has no block in the buffer to read headers from.
+(defun devops-test--tool-call-cells (tool call &optional props)
+  "Return the headers injected for CALL of the :TOOLS: block TOOL.
+PROPS is extra text for the heading's property drawer."
+  (let ((file (make-temp-file "devops-tools" nil ".org" tool))
+        (was devops-lob-mode)
+        (devops-enable-session-async t)
+        seen)
+    (unwind-protect
+        (devops-test--with-local-target target
+          (devops-test--with-org
+              (format "#+TARGET: %s (local)\n\n* Run :local:\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n%s:END:\n\n%s\n"
+                      target file (or props "") call)
+            (devops-lob-mode 1)
+            (goto-char (point-min))
+            (re-search-forward "^#\\+call")
+            (forward-line 0)
+            (let ((info (org-babel-lob-get-info)))
+              (setq seen (nth 2 (devops--inject-header-args
+                                 (list nil info nil)
+                                 (cons "local" target)))))))
+      (unless was (devops-lob-mode -1))
+      (delete-file file))
+    (list (cdr (assq :session seen)) (cdr (assq :async seen)))))
+
+(ert-deftest devops-session-async-tool-call-headers-test ()
+  "A call of a :TOOLS: block gets a session unless someone wrote `:session'."
+  (let ((bare "#+name: t\n#+begin_src sh\necho x\n#+end_src\n")
+        (none "#+name: t\n#+begin_src sh :session none\necho x\n#+end_src\n"))
+    (pcase-let ((`(,session ,async)
+                 (devops-test--tool-call-cells bare "#+call: t()")))
+      (should (string-prefix-p "devops:" session))
+      (should (equal async "yes")))
+    (dolist (case `((,none "#+call: t()")
+                    (,bare "#+call: t() :session none")
+                    (,bare "#+call: t[:session none]()")
+                    (,bare "#+call: t()" ":header-args: :session none\n")))
+      (should (equal (apply #'devops-test--tool-call-cells case)
+                     '(nil nil))))))
+
+(ert-deftest devops-session-async-tool-call-test ()
+  "A bare call of a :TOOLS: block returns at once; its result arrives later."
+  (let ((devops-enable-session-async t)
+        (was devops-lob-mode)
+        (file (make-temp-file
+               "devops-tools" nil ".org"
+               "#+name: nap\n#+begin_src sh\nsleep 1 && echo overslept\n#+end_src\n")))
+    (devops-test--with-local-target target
+      (unwind-protect
+          (devops-test--with-org
+              (format "#+TARGET: %s (local)\n\n* Run :local:\n:PROPERTIES:\n:TOOLS: [[file:%s]]\n:END:\n\n#+call: nap()\n"
+                      target file)
+            (devops-lob-mode 1)
+            (goto-char (point-min))
+            (re-search-forward "^#\\+call")
+            (let ((org-confirm-babel-evaluate nil)
+                  (deadline (+ (float-time) 30))
+                  (done (lambda ()
+                          (save-excursion
+                            (goto-char (point-min))
+                            (re-search-forward "^: overslept$" nil t)))))
+              (org-ctrl-c-ctrl-c)
+              (should-not (funcall done))
+              (while (and (< (float-time) deadline) (not (funcall done)))
+                (accept-process-output nil 0.2))
+              (should (funcall done))
+              ;; The placeholder is gone: the result is all there is.
+              (goto-char (point-min))
+              (re-search-forward "^#\\+RESULTS:.*\n")
+              (should (equal (string-trim (buffer-substring (point) (point-max)))
+                             ": overslept"))))
+        (unless was (devops-lob-mode -1))
+        (delete-file file)
+        (let ((kill-buffer-query-functions nil))
+          (mapc #'kill-buffer (devops--pool-buffers target)))))))
 
 (ert-deftest devops-goto-session-test ()
   "`devops-goto-session' pops to the heading's session buffer."
