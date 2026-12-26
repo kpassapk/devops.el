@@ -375,3 +375,5 @@ Loading order:
 2. Heading TOOLS
 3. Global Library of Babel
 
+For completion, the mode adds `devops-lob-capf-entries` to `ob-call-capf-entries-functions`. It returns the tools of the heading at point, so that [ob-call-capf](https://github.com/kpassapk/ob-call-capf) can offer them after `#+call:`. This needs a version of ob-call-capf that reads that variable.
+
