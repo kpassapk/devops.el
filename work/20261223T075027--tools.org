@@ -17,15 +17,13 @@ CLOCK: [2026-12-23 Wed 08:25]--[2026-12-23 Wed 08:53] =>  0:28
 - If I use AI assitance, I end up with very long blocks that are hard to review
   - If they are hard to review
     - it's hard to catch errors
-    - it could lead to security issue
+    - it could lead to security issues
 - I would like to have versioned "trusted" blocks
   - These could be invoked automatically when an agent requests it
-- I would like to use =devops.el= as a shell replacement
-  - Quickly type and execute
 - =devops.el= can be even better than a shell
   - I can have tools that are relevant to a target or context
     - for example, server tools in server targets, infra tools in an infra repository target
-    - I can use elisp in tools to pick up things from the document, and it's laid out right there
+    - I can use elisp in vars to pick up values from the document
 
 ** Problem
 
@@ -369,6 +367,7 @@ PR reviewer made some changes.
 :BASE:     main
 :REPO:     ~/src/github.com/kpassapk/devops.el
 :ID:       EC323C1D-8BAF-4AC0-BEEC-D744FABFFF07
+:TOOLS:    [[target:forge:tools.org]]
 :END:
 
 Implement [[*Tool improvements]], async tool calling part
@@ -428,6 +427,9 @@ aa bundle checkout --id=EC323C1D
 #+TARGET: checkout_EC323C1D ~/src/github.com/kpassapk/devops.el_async-tool-calling
 
 ** Try                                                   :checkout_EC323C1D:
+:PROPERTIES:
+:TOOLS+:    [[target:checkout_EC323C1D:tools.org]]
+:END:
 
 *** 1. Run the ERT tests
 
@@ -471,14 +473,9 @@ Writes =/tmp/try-tools.org= on the host (two tools, one with a =:var=).
   TOOLS
 #+end_src
 
-*** 4. Load the checkout's code and turn the mode on
+*** 4. Load the checkout's code
 
-#+name: load-checkout
-#+begin_src emacs-lisp :results silent
-  (let ((d (expand-file-name "~/src/github.com/kpassapk/devops.el_async-tool-calling/")))
-    (load-file (concat d "devops.el")))
-  (devops-lob-mode 1)
-  #+end_src
+#+call: reload-devops()
 
 *** 4. Try
 :PROPERTIES:
@@ -543,6 +540,7 @@ Emacs should stay usable; a UUID shows for 3 seconds, then =I overslept= replace
 #+RESULTS:
 : I overslept
 
+
 ** Push
 
 #+call: git-push()
@@ -552,5 +550,39 @@ Emacs should stay usable; a UUID shows for 3 seconds, then =I overslept= replace
 branch 'async-tool-calling' set up to track 'origin/async-tool-calling'.
 #+end_example
 
+** Video
+:PROPERTIES:
+:VIDEO_ID: gMselfndnuI
+:END:
 
+#+call: rec-start()
 
+#+RESULTS:
+
+Recorded with OBS
+
+#+call: rec-upload()
+
+#+RESULTS:
+: Uploading /Users/kyle/Movies/2026-12-26 12-14-00.mov
+: Uploading file "/Users/kyle/Movies/2026-12-26 12-14-00.mov"
+: Progress:  17.67 Mbit/s ( 2.11 MiB/s), 66892k / 66892k (100.0%) ETA   0s, Elapsed 31s
+: Upload successful! Video ID: gMselfndnuI
+
+#+call: rec-pr-comment()
+
+#+RESULTS:
+https://github.com/kpassapk/devops.el/pull/51#issuecomment-8100079269
+
+** Cleanup: merge PR
+** Remove checkout
+
+* TODO Remove old loading behavior                                :devops_el:
+:PROPERTIES:
+:BRANCH:   remove-old-loading-behavior
+:BASE:     main
+:REPO:     ~/src/github.com/kpassapk/devops.el
+:ID:       46142390-814D-453D-9F3D-22ACDF4F700F
+:END:
+
+Remove =devops-lob-load-project-tools=
