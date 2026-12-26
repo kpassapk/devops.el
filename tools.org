@@ -1,21 +1,5 @@
 #+title: devops.el tools
 
-Named blocks here load into the Library of Babel with
-=devops-lob-load-project-tools=.  Call one from any org file in the
-project:
-
-: #+call: disk-usage(path="/var")
-
-Under a tagged heading with =devops-mode= on, the call runs on that
-heading's target.
-
-* Demo
-
-#+name: disk-usage
-#+begin_src sh :var path="." :results output
-du -sh -- "$path" 2>/dev/null
-#+end_src
-
 * Development
 
 Reload the package from a checkout into the running Emacs, e.g.
